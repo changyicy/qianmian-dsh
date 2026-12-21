@@ -1,4 +1,4 @@
-/* 千面 DSH 3.1：下载来源、双路径创建、编辑与紧凑路径展示 */
+/* 千面 DSH：下载来源、双路径创建、编辑与紧凑路径展示 */
 .create-panel{max-width:680px}.optional{font-weight:400;color:#8b9ab1;font-size:10px;margin-left:4px}
 .source-tabs{display:grid;grid-template-columns:1fr 1fr;gap:10px}.source-tabs button{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:11px 13px;border:1px solid #dce6f2;border-radius:10px;background:#f8fafd;color:#52627a;text-align:left;transition:.15s}.source-tabs button:hover{border-color:#b8d1f2}.source-tabs button.on{border-color:#6da3f7;background:#eff6ff;color:#2164d2;box-shadow:0 0 0 2px #6aa2ff1a}.source-tabs b{font-size:12.5px}.source-tabs span{font-size:10.5px;opacity:.8;line-height:1.45}
 .downloaded-pick{display:flex;align-items:center;gap:10px;margin:-4px 0 10px;padding:9px 11px;border:1px solid #ceebdf;border-radius:9px;background:#f1fbf6;font-size:11px;min-width:0;flex-wrap:wrap}.downloaded-pick .mono{color:#547365;overflow-wrap:anywhere}.ok-badge{display:inline-flex;align-items:center;color:#17835f;font-weight:650;white-space:nowrap}.hint{display:block}
@@ -9,7 +9,7 @@
 .edit-meta{margin-top:5px;padding:10px 12px;background:#f7faff;border:1px solid #e4edf8;border-radius:9px;display:grid;grid-template-columns:70px minmax(0,1fr);gap:6px 8px;font-size:11px}.edit-meta span{color:#8495ab}.edit-meta b{font-weight:550;color:#3b506b;overflow-wrap:anywhere}.danger-zone{display:flex;align-items:center;gap:12px;background:#fff7f6;border:1px solid #ffdcd7;border-radius:10px;padding:11px 12px}.danger-zone>div{flex:1;min-width:0}.danger-zone h3{font-size:12px;color:#b4493f;margin:0 0 3px}.danger-zone p{font-size:10.5px;color:#9a625c;line-height:1.6;margin:0}.danger-zone .btn{flex:none;background:#fde9e7;color:#c64f46}.danger-zone .btn:hover:not(:disabled){background:#fbdcd8}
 @media(max-width:800px){.source-tabs{grid-template-columns:1fr}.release-row{flex-wrap:wrap}.danger-zone{align-items:flex-start;flex-direction:column}}
 
-/* 千面 DSH 3.2：官网直取最新版、创建页内下载、文件夹入口与回收站确认 */
+/* 千面 DSH：官网直取最新版、创建页内下载、文件夹入口与回收站确认 */
 .path.path-link{display:flex;align-items:center;gap:7px;width:100%;padding:8px 9px;margin:13px 0 15px;border:1px solid #e3edfa;background:linear-gradient(100deg,#f4f9ff,#f9fbff);color:#53769e;font-family:inherit;text-align:left;cursor:pointer;transition:border-color .16s,background .16s,box-shadow .16s}
 .path.path-link:hover:not(:disabled){border-color:#9bc5fb;background:#edf6ff;color:#2268cd;box-shadow:0 2px 8px #3686f314}
 .path.path-link:focus-visible{outline:2px solid #5b9ff8;outline-offset:1px}

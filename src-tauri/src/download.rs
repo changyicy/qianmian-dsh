@@ -55,7 +55,7 @@ fn probe_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(12))
-        .user_agent("Qianmian-DSH/3.2")
+        .user_agent(concat!("Qianmian-DSH/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("无法初始化官网连接：{e}"))
 }
@@ -66,7 +66,7 @@ fn transfer_client() -> Result<reqwest::blocking::Client, String> {
         .connect_timeout(Duration::from_secs(12))
         // Each request transfers one bounded range. If a connection stalls or drops, the range is
         // retried from the last written byte. Pause/cancel flags are checked around every read.
-        .user_agent("Qianmian-DSH/3.2")
+        .user_agent(concat!("Qianmian-DSH/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("无法初始化下载连接：{e}"))
 }

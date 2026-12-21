@@ -2676,7 +2676,7 @@ dependencies = [
 
 [[package]]
 name = "qianmian-dsh"
-version = "3.2.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",

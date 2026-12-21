@@ -101,7 +101,7 @@ watch(localVersions, list => {
 async function createInstance() {
   if (busy.value) return
   const fromDownloads = form.source === 'download'
-  if (fromDownloads && !form.version) return notify('还没有已下载版本，请先在上方获取官网最新版，或选择「② 选择本机程序」。', true)
+  if (fromDownloads && !form.version) return notify('还没有已下载版本，请先获取官网最新版，或改用「选择程序」。', true)
   if (!fromDownloads && !form.runtimeExe.trim()) return notify('请先选择本机 DSH 程序。', true)
   const inst = await act('create', () => call('create_instance', { input: { name: form.name, version: fromDownloads ? form.version : 'local', runtimeExe: fromDownloads ? '' : form.runtimeExe, source: fromDownloads ? 'download' : 'local' } }), r => `实例「${r.name}」已安装`)
   if (inst) { form.name = ''; form.runtimeExe = ''; go('home') }
@@ -243,7 +243,7 @@ onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); i
     <div class="side-foot"><b>一机千面，互不打扰</b><p>每个实例都有自己的配置、会话与工作区。</p></div>
   </aside>
   <main class="main">
-    <header class="top"><div class="crumb">工作台 <span>／</span> <b>{{ nav.find(n => n.id === page)?.label }}</b></div><div class="top-right"><span class="online-pill"><i class="dot"></i>启动器在线</span><span>v{{ dash.appVersion || '3.2.0' }}</span></div></header>
+    <header class="top"><div class="crumb">工作台 <span>／</span> <b>{{ nav.find(n => n.id === page)?.label }}</b></div><div class="top-right"><span class="online-pill"><i class="dot"></i>启动器在线</span><span>v{{ dash.appVersion || '1.0.0' }}</span></div></header>
     <div class="scroll">
       <transition name="fade" mode="out-in"><div :key="page" class="page">
 
@@ -274,45 +274,45 @@ onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); i
 
         <!-- 创建 -->
         <template v-else-if="page === 'create'">
-          <div class="hero"><div><h1>安装新实例</h1><p class="sub">优先使用千面下载文件夹里已校验的版本；需要更新时，直接在这里从 DeepSeek 官网获取最新版。也可以选择本机已有程序。</p></div></div>
+          <div class="hero"><div><h1>安装新实例</h1><p class="sub">优先使用已下载版本，也可获取官网最新版或选择本机程序。</p></div></div>
           <div class="panel create-panel">
-            <div class="field"><label>实例名称 <span class="optional">可不填</span></label><input class="input" v-model="form.name" maxlength="40" placeholder="留空即可，千面会自动生成不重复的实例名称" @keyup.enter="createInstance"></div>
-            <div class="field"><label>专属工作区</label><small style="margin-top:0;color:#526782">自动创建在实例目录的 <b class="mono">workspace</b> 中。每个实例各用各的，不需要选择外部目录。</small></div>
+            <div class="field"><label>实例名称 <span class="optional">可不填</span></label><input class="input" v-model="form.name" maxlength="40" placeholder="留空将自动命名" @keyup.enter="createInstance"></div>
+            <div class="field"><label>工作区</label><small style="margin-top:0;color:#526782">自动创建独立的 <b class="mono">workspace</b>，无需选择目录。</small></div>
             <div class="divider"></div>
-            <div class="field"><label>DSH 安装来源</label>
+            <div class="field"><label>安装来源</label>
               <div class="source-tabs">
-                <button type="button" :class="{ on: form.source === 'download' }" @click="form.source = 'download'"><b>① 已下载版本 <em>优先</em></b><span>从千面下载文件夹读取，已校验、可离线安装</span></button>
-                <button type="button" :class="{ on: form.source === 'local' }" @click="form.source = 'local'"><b>② 选择程序</b><span>复制本机已有的完整安装目录</span></button>
+                <button type="button" :class="{ on: form.source === 'download' }" @click="form.source = 'download'"><b>① 已下载版本 <em>优先</em></b><span>使用千面下载文件夹中的版本</span></button>
+                <button type="button" :class="{ on: form.source === 'local' }" @click="form.source = 'local'"><b>② 选择程序</b><span>使用本机已有的 DSH 程序</span></button>
               </div>
             </div>
             <template v-if="form.source === 'download'">
               <template v-if="localVersions.length">
-                <div class="field local-field"><label>从千面下载文件夹选择版本</label><div class="local-version-pick"><span class="ok-badge">✓ 本地已有</span><select v-if="localVersions.length > 1" class="input" v-model="form.version"><option v-for="r in localVersions" :key="r.version" :value="r.version">DSH Desktop {{ r.version }} · {{ formatSize(r.size) }}</option></select><b v-else>DSH Desktop {{ localVersions[0].version }}</b><span class="local-meta">{{ formatSize(localVersions.find(r => r.version === form.version)?.size) }} · Windows x64 · 安装包已校验</span></div><small class="hint">只需选择已下载的版本即可安装。开始时会重新核对安装包 SHA-256，通过后在千面专属目录内解包并复制到独立实例；不改动系统里已有的 DSH，也不会弹出安装向导，无需再次联网下载。</small></div>
+                <div class="field local-field"><label>选择版本</label><div class="local-version-pick"><span class="ok-badge">✓ 已下载</span><select v-if="localVersions.length > 1" class="input" v-model="form.version"><option v-for="r in localVersions" :key="r.version" :value="r.version">DSH Desktop {{ r.version }} · {{ formatSize(r.size) }}</option></select><b v-else>DSH Desktop {{ localVersions[0].version }}</b><span class="local-meta">{{ formatSize(localVersions.find(r => r.version === form.version)?.size) }} · Windows x64 · 已校验</span></div><small class="hint">安装前会重新校验；仅在实例内解包，不改动已有 DSH，无需再次联网。</small></div>
               </template>
-              <div v-else class="local-empty"><span class="local-empty-ico">↓</span><div><b>下载文件夹里还没有安装包</b><p>获取一次官网最新版，下载校验完成后会自动出现在这里。也可以在下方切换到「② 选择本机程序」。</p></div></div>
+              <div v-else class="local-empty"><span class="local-empty-ico">↓</span><div><b>还没有已下载版本</b><p>可在下方获取官网最新版，或选择「② 选择程序」。</p></div></div>
 
               <section class="official-card" aria-label="DeepSeek 官网最新版下载">
-                <div class="official-head"><div class="official-brand"><span class="official-mark">DS</span><div><b>DeepSeek 官网 <span class="official-tag">唯一官方源</span></b><small>始终获取当前最新版，不再列出历史版本</small></div></div><button type="button" class="btn ghost sm" :disabled="checking" @click="loadLatest"><span v-if="checking" class="spin">◌</span>{{ checking ? '正在检查…' : '↻ 刷新最新版' }}</button></div>
-                <div v-if="latestError && !latest" class="official-error"><b>暂时无法获取官网最新版信息</b><span>{{ latestError }}</span><button type="button" class="btn soft sm" :disabled="checking" @click="loadLatest">重新检查</button></div>
-                <div v-else-if="checking && !latest" class="official-loading"><span class="spin">◌</span><span>正在连接 download.deepseek.com，确认当前最新版…</span></div>
+                <div class="official-head"><div class="official-brand"><span class="official-mark">DS</span><div><b>DeepSeek 官网 <span class="official-tag">官方源</span></b><small>始终获取最新版</small></div></div><button type="button" class="btn ghost sm" :disabled="checking" @click="loadLatest"><span v-if="checking" class="spin">◌</span>{{ checking ? '正在检查…' : '↻ 刷新' }}</button></div>
+                <div v-if="latestError && !latest" class="official-error"><b>无法获取官网版本信息</b><span>{{ latestError }}</span><button type="button" class="btn soft sm" :disabled="checking" @click="loadLatest">重试</button></div>
+                <div v-else-if="checking && !latest" class="official-loading"><span class="spin">◌</span><span>正在检查最新版…</span></div>
                 <template v-else-if="latest">
-                  <div class="official-main"><div><div class="official-title">DSH Desktop {{ latest.version }} <span v-if="latestReady" class="pill ok">✓ 已下载</span><span v-else class="pill">官网最新版</span></div><div class="official-facts"><span>Windows x64</span><i></i><span>{{ formatSize(latest.size) }}</span><template v-if="latest.releaseDate"><i></i><span>更新于 {{ formatTime(latest.releaseDate) }}</span></template></div><div class="official-file"><span class="mono">{{ latest.fileName }}</span></div></div><div class="official-action"><button v-if="latestReady" class="btn done-btn sm" disabled>✓ 已就绪</button><button v-else class="btn primary" :disabled="!!busy || (latestTask && ['queued','downloading','verifying'].includes(latestTask.status))" @click="downloadLatest">{{ busy === 'latest-download' ? '正在连接官网…' : '↓ 获取官网最新版' }}</button></div></div>
-                  <div v-if="latestError" class="official-offline">{{ latestError }} 已下载的本地版本不受影响。</div>
+                  <div class="official-main"><div><div class="official-title">DSH Desktop {{ latest.version }} <span v-if="latestReady" class="pill ok">✓ 已下载</span><span v-else class="pill">最新版</span></div><div class="official-facts"><span>Windows x64</span><i></i><span>{{ formatSize(latest.size) }}</span><template v-if="latest.releaseDate"><i></i><span>更新于 {{ formatTime(latest.releaseDate) }}</span></template></div><div class="official-file"><span class="mono">{{ latest.fileName }}</span></div></div><div class="official-action"><button v-if="latestReady" class="btn done-btn sm" disabled>✓ 已就绪</button><button v-else class="btn primary" :disabled="!!busy || (latestTask && ['queued','downloading','verifying'].includes(latestTask.status))" @click="downloadLatest">{{ busy === 'latest-download' ? '正在连接…' : '↓ 下载最新版' }}</button></div></div>
+                  <div v-if="latestError" class="official-offline">{{ latestError }} 已下载的版本不受影响。</div>
                   <div class="download-flow" v-if="latestTask && !(latestReady && latestTask.status === 'downloaded')">
                     <div class="download-flow-head"><div><span class="download-kicker">下载任务</span><b>DSH Desktop {{ latestTask.version }}</b><span class="pill" :class="{ ok: latestTask.status === 'downloaded', err: latestTask.status === 'failed', warn: latestTask.status === 'paused' }">{{ taskStatusNames[latestTask.status] || latestTask.status }}</span></div><div class="download-numbers"><b>{{ formatSize(latestTask.downloaded) }}</b><span>/ {{ formatSize(latestTask.total || latest.size) }}</span><span v-if="latestTask.speed" class="download-speed">{{ formatSize(latestTask.speed) }}/s</span></div></div>
                     <div class="bar download-bar" :class="{ paused: latestTask.status === 'paused', failed: latestTask.status === 'failed' }"><i :style="{ width: (latestTask.total ? Math.min(100, latestTask.downloaded / latestTask.total * 100) : 0) + '%' }"></i></div>
-                    <div class="download-foot"><div class="download-note"><span v-if="latestTask.error" class="download-error">{{ latestTask.error }}</span><span v-else-if="latestTask.status === 'paused'">进度已保留，点击继续后会从停下的位置续传。</span><span v-else-if="latestTask.status === 'downloading'">正在从官网分段传输，可随时暂停；完成后自动校验 SHA-256。</span><span v-else-if="latestTask.status === 'verifying'">文件已接收完整，正在计算 SHA-256 并保存校验记录…</span><span v-else-if="latestTask.status === 'queued'">正在准备与官网的连接…</span><span v-else-if="latestTask.status === 'failed'">临时数据已清理，可以重试获取官网最新版。</span></div><div class="download-actions"><button v-if="latestTask.status === 'downloading' || latestTask.status === 'queued'" class="btn soft sm" :disabled="!!busy" @click="pauseTask(latestTask)">Ⅱ 暂停下载</button><button v-if="latestTask.status === 'paused'" class="btn primary sm" :disabled="!!busy" @click="resumeTask(latestTask)">▶ 继续下载</button><button v-if="latestTask.status === 'failed'" class="btn primary sm" :disabled="!!busy" @click="downloadLatest">↻ 重新下载</button><button v-if="['paused','failed','downloading','queued'].includes(latestTask.status)" class="btn ghost sm delete-download-btn" :disabled="!!busy" @click="deleteTask(latestTask)">{{ ['downloading','queued'].includes(latestTask.status) ? '取消并删除任务' : '删除任务' }}</button></div></div>
+                    <div class="download-foot"><div class="download-note"><span v-if="latestTask.error" class="download-error">{{ latestTask.error }}</span><span v-else-if="latestTask.status === 'paused'">已暂停，可继续下载。</span><span v-else-if="latestTask.status === 'downloading'">可随时暂停，完成后自动校验。</span><span v-else-if="latestTask.status === 'verifying'">正在校验文件…</span><span v-else-if="latestTask.status === 'queued'">正在连接官网…</span><span v-else-if="latestTask.status === 'failed'">下载失败，请重试。</span></div><div class="download-actions"><button v-if="latestTask.status === 'downloading' || latestTask.status === 'queued'" class="btn soft sm" :disabled="!!busy" @click="pauseTask(latestTask)">Ⅱ 暂停</button><button v-if="latestTask.status === 'paused'" class="btn primary sm" :disabled="!!busy" @click="resumeTask(latestTask)">▶ 继续</button><button v-if="latestTask.status === 'failed'" class="btn primary sm" :disabled="!!busy" @click="downloadLatest">↻ 重试</button><button v-if="['paused','failed','downloading','queued'].includes(latestTask.status)" class="btn ghost sm delete-download-btn" :disabled="!!busy" @click="deleteTask(latestTask)">{{ ['downloading','queued'].includes(latestTask.status) ? '取消并删除' : '删除任务' }}</button></div></div>
                   </div>
                 </template>
-                <div class="official-foot"><span>官方直连 · 不经过第三方仓库 · 校验通过后才用于安装</span><button type="button" class="link-btn" :disabled="!!busy" @click="openDownloadsFolder">打开千面下载文件夹 ↗</button></div>
+                <div class="official-foot"><span>官方直连 · 校验通过后安装</span><button type="button" class="link-btn" :disabled="!!busy" @click="openDownloadsFolder">打开下载文件夹 ↗</button></div>
               </section>
-              <div class="download-safe"><span>◆</span><p>安装包只保存在千面的专属下载文件夹。下载完成后才显示「已下载」，有中断也不会把半成品当作安装包；创建实例时会再次验证，并只在千面目录内解包，不运行安装程序，也不改动系统里已有的 DSH。</p></div>
+              <div class="download-safe"><span>◆</span><p>安装包保存在千面下载文件夹，校验通过后才可用于安装。</p></div>
             </template>
             <template v-else>
-              <div class="field"><label>DSH 主程序</label><div class="inline"><input class="input" v-model="form.runtimeExe" placeholder="选择 DSH 安装目录里的主程序（.exe）"><button class="btn ghost" @click="pickRuntime">选择程序…</button></div><small>启动器会把该程序的完整安装目录复制到本实例自己的文件夹，并自动建立 plugins、workspace 和 config。复制完成后新实例不再依赖源安装；源 DSH 不会被改动。</small></div>
+              <div class="field"><label>DSH 主程序</label><div class="inline"><input class="input" v-model="form.runtimeExe" placeholder="选择 DSH 安装目录中的主程序（.exe）"><button class="btn ghost" @click="pickRuntime">选择程序…</button></div><small>复制完整安装目录，并建立独立的配置、插件与 workspace；不改动源程序。</small></div>
             </template>
-            <div class="warn">安装后所有数据都在实例自己的目录中：程序、插件、配置、会话和项目文件互不共享。若在「编辑」里删除实例，只会移入 Windows 回收站，不会影响其他实例。</div>
-            <div class="row"><button class="btn primary lg" :disabled="!readyToCreate" @click="createInstance">{{ busy === 'create' ? (form.source === 'download' ? '正在准备并复制…' : '正在复制安装…') : (form.source === 'download' && !form.version ? '请先获取并下载最新版' : '一键安装实例') }}</button><button class="btn ghost" @click="form.name='';form.runtimeExe=''">清空名称与路径</button></div>
+            <div class="warn">每个实例独立保存程序、配置、会话、插件与工作区；删除时仅移入 Windows 回收站。</div>
+            <div class="row"><button class="btn primary lg" :disabled="!readyToCreate" @click="createInstance">{{ busy === 'create' ? '正在安装…' : (form.source === 'download' && !form.version ? '请先下载最新版' : '安装实例') }}</button><button class="btn ghost" @click="form.name='';form.runtimeExe=''">清空</button></div>
           </div>
         </template>
 
