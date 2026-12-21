@@ -1,6 +1,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 
 const page = ref('home')
 const loading = ref(true)
@@ -12,7 +13,16 @@ const downloads = ref([])
 const checking = ref(false)
 const feedError = ref('')
 const toast = reactive({ text: '', bad: false, timer: null })
+const job = reactive({ active: false, operation: '', title: '', detail: '', percent: null, startedAt: 0, now: 0 })
+const jobPercent = computed(() => job.percent === null ? null : Math.min(100, Math.max(0, Math.round(job.percent))))
+const jobElapsed = computed(() => {
+  if (!job.active) return '00:00'
+  const seconds = Math.max(0, Math.floor((job.now - job.startedAt) / 1000))
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+})
 let pollTimer = null
+let elapsedTimer = null
+let unlistenProgress = null
 
 const nav = [
   { id: 'home', label: '实例首页', ico: '◈' },
@@ -48,12 +58,33 @@ function go(id) {
   if (id === 'downloads') { loadDownloads(); if (!releases.value.length && !feedError.value) loadReleases() }
   if (id === 'settings') resetSettings()
 }
-async function act(key, fn, ok) {
+function beginJob(operation, title, detail) {
+  Object.assign(job, { active: true, operation, title, detail, percent: null, startedAt: Date.now(), now: Date.now() })
+  clearInterval(elapsedTimer)
+  elapsedTimer = setInterval(() => { job.now = Date.now() }, 250)
+}
+function endJob() {
+  clearInterval(elapsedTimer)
+  elapsedTimer = null
+  Object.assign(job, { active: false, operation: '', percent: null })
+}
+function onBackupProgress(payload) {
+  if (!job.active || !payload || payload.operation !== job.operation) return
+  if (typeof payload.title === 'string' && payload.title) job.title = payload.title
+  if (typeof payload.detail === 'string') job.detail = payload.detail
+  if (typeof payload.percent === 'number' && Number.isFinite(payload.percent)) {
+    const next = Math.min(100, Math.max(0, Math.round(payload.percent)))
+    job.percent = job.percent === null ? next : Math.max(job.percent, next)
+  }
+  job.now = Date.now()
+}
+async function act(key, fn, ok, progress = null) {
   if (busy.value) return
   busy.value = key
+  if (progress) beginJob(progress.operation, progress.title, progress.detail)
   try { const r = await fn(); if (ok) notify(typeof ok === 'function' ? ok(r) : ok); await refresh(true); return r }
   catch (e) { notify(e.message, true); return null }
-  finally { busy.value = '' }
+  finally { if (progress) endJob(); busy.value = '' }
 }
 const start = (i) => act('start-' + i.id, () => call('start_instance', { id: i.id }), `「${i.name}」已启动`)
 const stop = (i) => act('stop-' + i.id, () => call('stop_instance', { id: i.id }), `「${i.name}」已停止`)
@@ -99,17 +130,17 @@ async function loadBackups() { try { backups.value = await call('list_backups') 
 function openBackup(instanceId = '') { backupForm.instanceId = instanceId; backupForm.kind = 'full'; backupForm.note = ''; backupOpen.value = true }
 async function createBackup() {
   if (!backupForm.instanceId) return notify('请先选择实例', true)
-  const m = await act('backup', () => call('create_backup', { instanceId: backupForm.instanceId, kind: backupForm.kind, note: backupForm.note }), '备份完成')
+  const m = await act('backup', () => call('create_backup', { instanceId: backupForm.instanceId, kind: backupForm.kind, note: backupForm.note }), '备份完成', { operation: 'create_backup', title: '正在创建备份…', detail: '正在统计要备份的文件…' })
   if (m) { backupOpen.value = false; await loadBackups() }
 }
 async function restoreBackup(b) {
   if (!confirm(`恢复备份「${b.id}」到原实例？\n\n请先停止该实例。恢复前会自动再做一次安全备份；只恢复备份包里的内容，实例自己的程序文件不受影响。`)) return
-  const r = await act('restore-' + b.id, () => call('restore_backup', { backupId: b.id, newInstance: false }), r => r.message)
+  const r = await act('restore-' + b.id, () => call('restore_backup', { backupId: b.id, newInstance: false }), r => r.message, { operation: 'restore_backup', title: '正在恢复原实例…', detail: '正在检查和准备备份内容…' })
   if (r) { await loadBackups() }
 }
 async function restoreBackupAsNew(b) {
   if (!confirm(`把备份「${b.id}」恢复为全新的独立实例？\n\n原实例不需要存在，也不会被修改。恢复包若内嵌运行时，会随实例一起安装在启动器自己的数据目录，不写入备份声明的原工作区。恢复后请检查旧插件的兼容性与登录状态。`)) return
-  const r = await act('restore-new-' + b.id, () => call('restore_backup', { backupId: b.id, newInstance: true }), r => r.message)
+  const r = await act('restore-new-' + b.id, () => call('restore_backup', { backupId: b.id, newInstance: true }), r => r.message, { operation: 'restore_backup', title: '正在恢复为新实例…', detail: '正在检查和准备备份内容…' })
   if (r) { await loadBackups(); go('home') }
 }
 async function removeBackup(b) {
@@ -117,8 +148,17 @@ async function removeBackup(b) {
   await act('delbak-' + b.id, () => call('delete_backup', { backupId: b.id }), '备份已移入回收目录')
   await loadBackups()
 }
-async function exportBackup(b) { const p = await act('export-' + b.id, () => call('export_backup', { backupId: b.id }), p => p ? `已导出到 ${p}` : null); return p }
-async function importBackup() { const m = await act('import', () => call('import_backup'), r => r ? `已导入：${r.instanceName} · ${kindNames[r.kind]}` : null); if (m) await loadBackups() }
+async function exportBackup(b) { const p = await act('export-' + b.id, () => call('export_backup', { backupId: b.id }), p => p ? `已导出到 ${p}` : null, { operation: 'export_backup', title: '正在导出备份…', detail: '请选择保存位置；确认后复制备份文件，请保持窗口打开。' }); return p }
+async function importBackup() {
+  if (busy.value) return
+  let src = ''
+  busy.value = 'pick-import'
+  try { src = await call('pick_file', { title: '导入备份包', filters: [['zip']] }) || '' } catch (e) { notify(e.message, true); return }
+  finally { busy.value = '' }
+  if (!src) return
+  const m = await act('import', () => call('import_backup', { sourceZip: src }), r => `已导入：${r.instanceName} · ${kindNames[r.kind]}`, { operation: 'import_backup', title: '正在导入备份…', detail: '正在准备备份文件…' })
+  if (m) await loadBackups()
+}
 
 // Downloads
 async function loadDownloads() { try { downloads.value = await call('list_downloads') } catch (e) { notify(e.message, true) } }
@@ -148,8 +188,11 @@ async function migrate() {
 async function pickRoot() { try { const p = await call('pick_folder', { title: '选择新的存储位置' }); if (p) settings.dataRoot = p } catch (e) { notify(e.message, true) } }
 async function openData(kind = 'root') { await act('open', () => call('open_instance_folder', { instanceId: kind })) }
 
-onMounted(async () => { await refresh(); resetSettings(); loadBackups(); pollTimer = setInterval(async () => { await refresh(true); if (page.value === 'downloads') await loadDownloads() }, 2200) })
-onBeforeUnmount(() => clearInterval(pollTimer))
+onMounted(async () => {
+  try { unlistenProgress = await listen('backup-progress', event => onBackupProgress(event.payload)) } catch (e) { notify('无法监听备份进度：' + (e?.message || e), true) }
+  await refresh(); resetSettings(); loadBackups(); pollTimer = setInterval(async () => { await refresh(true); if (page.value === 'downloads') await loadDownloads() }, 2200)
+})
+onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); if (unlistenProgress) unlistenProgress() })
 </script>
 
 <template>
@@ -163,7 +206,7 @@ onBeforeUnmount(() => clearInterval(pollTimer))
     <div class="side-foot"><b>一机千面，互不打扰</b><p>每个实例都有自己的配置、会话与工作区。</p></div>
   </aside>
   <main class="main">
-    <header class="top"><div class="crumb">工作台 <span>／</span> <b>{{ nav.find(n => n.id === page)?.label }}</b></div><div class="top-right"><span class="online-pill"><i class="dot"></i>启动器在线</span><span>v{{ dash.appVersion || '3.0.0' }}</span></div></header>
+    <header class="top"><div class="crumb">工作台 <span>／</span> <b>{{ nav.find(n => n.id === page)?.label }}</b></div><div class="top-right"><span class="online-pill"><i class="dot"></i>启动器在线</span><span>v{{ dash.appVersion || '3.0.1' }}</span></div></header>
     <div class="scroll">
       <transition name="fade" mode="out-in"><div :key="page" class="page">
 
@@ -253,6 +296,23 @@ onBeforeUnmount(() => clearInterval(pollTimer))
 
   <!-- 日志 -->
   <div v-if="showLogs" class="modal-mask" @click.self="showLogs = null"><section class="modal wide"><div class="modal-head"><div><h2>{{ showLogs }}</h2><p>最新 300 行 · 日志不离开本机</p></div><button class="x" @click="showLogs = null">×</button></div><div class="modal-body"><div class="logbox">{{ logText }}</div></div><div class="modal-foot"><button class="btn primary" @click="showLogs = null">关闭</button></div></section></div>
+
+  <!-- 备份 / 恢复 / 导出：后台执行时保持可见、可响应的进度反馈 -->
+  <transition name="job-fade">
+    <div v-if="job.active" class="job-layer" role="dialog" aria-modal="true" aria-labelledby="job-title" aria-describedby="job-detail">
+      <section class="job-card">
+        <div class="job-visual" aria-hidden="true"><i class="job-orbit"></i><span class="job-glyph">{{ job.operation === 'import_backup' ? '⇧' : job.operation === 'export_backup' ? '⇩' : job.operation === 'create_backup' ? '▣' : '↻' }}</span></div>
+        <div class="job-kicker">千面 DSH · 本地任务</div>
+        <h2 id="job-title">{{ job.title }}</h2>
+        <p id="job-detail" class="job-detail" aria-live="polite">{{ job.detail }}</p>
+        <div class="job-progress" :class="{ indeterminate: jobPercent === null }" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="jobPercent ?? undefined">
+          <i v-if="jobPercent !== null" :style="{ width: jobPercent + '%' }"></i><i v-else class="indeterminate"></i>
+        </div>
+        <div class="job-numbers"><b>{{ jobPercent === null ? '正在处理…' : jobPercent + '%' }}</b><span>已用时间 <time>{{ jobElapsed }}</time></span></div>
+        <div class="job-tip"><i class="job-pulse" aria-hidden="true"></i><span>处理大量文件时可能需要一些时间，请保持窗口打开。</span></div>
+      </section>
+    </div>
+  </transition>
 
   <transition name="toast"><div v-if="toast.text" class="toast" :class="{ bad: toast.bad }">{{ toast.text }}</div></transition>
 </div>

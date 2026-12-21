@@ -1,6 +1,6 @@
 [package]
 name = "qianmian-dsh"
-version = "3.0.0"
+version = "3.0.1"
 description = "千面 DSH - DSH 多实例管理平台"
 authors = ["changyicy"]
 edition = "2021"

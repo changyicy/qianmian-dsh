@@ -9,9 +9,26 @@ use models::{ActionResult, BackupMeta, Config, Dashboard, DownloadTask, Instance
 use state::{config_file, data_root, ensure_layout, AppState};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tauri::{Manager, WindowEvent};
+use std::sync::Arc;
+use tauri::{Emitter, Manager, WindowEvent};
 
 type R<T> = Result<T, String>;
+const BACKUP_OPERATION_LOCK: &str = "@backup-operation";
+
+fn backup_progress(app: &tauri::AppHandle, operation: &str) -> backup::ProgressReporter {
+    let events = app.clone();
+    let sink: backup::ProgressSink = Arc::new(move |payload| {
+        // Progress is advisory: a closed window must never turn a successful operation into a failure.
+        let _ = events.emit("backup-progress", payload);
+    });
+    backup::ProgressReporter::new(operation, sink)
+}
+
+async fn run_blocking<T: Send + 'static>(task: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|e| format!("后台任务未能完成：{e}"))?
+}
 
 #[tauri::command]
 fn get_dashboard(state: tauri::State<'_, AppState>) -> Dashboard {
@@ -94,32 +111,60 @@ fn start_download(state: tauri::State<'_, AppState>, release: ReleaseInfo) -> R<
 fn install_downloaded(state: tauri::State<'_, AppState>, task_id: String) -> R<String> { download::install_downloaded(&state, &task_id) }
 
 #[tauri::command]
-fn create_backup(state: tauri::State<'_, AppState>, instance_id: String, kind: String, note: Option<String>) -> R<BackupMeta> { backup::create_backup(&state, &instance_id, &kind, note.as_deref().unwrap_or("")) }
+async fn create_backup(app: tauri::AppHandle, state: tauri::State<'_, AppState>, instance_id: String, kind: String, note: Option<String>) -> R<BackupMeta> {
+    let state = state.inner().clone();
+    let progress = backup_progress(&app, "create_backup");
+    run_blocking(move || {
+        let _guard = state.try_lock(BACKUP_OPERATION_LOCK, "备份与恢复")?;
+        backup::create_backup_with_progress(&state, &instance_id, &kind, note.as_deref().unwrap_or(""), &progress)
+    }).await
+}
 
 #[tauri::command]
 fn list_backups(state: tauri::State<'_, AppState>) -> Vec<BackupMeta> { backup::list_backups(&state) }
 
 #[tauri::command]
-fn restore_backup(state: tauri::State<'_, AppState>, backup_id: String, new_instance: bool) -> R<ActionResult> { backup::restore_backup(&state, &backup_id, new_instance) }
-
-#[tauri::command]
-fn delete_backup(state: tauri::State<'_, AppState>, backup_id: String) -> R<()> { backup::delete_backup(&state, &backup_id) }
-
-#[tauri::command]
-fn export_backup(state: tauri::State<'_, AppState>, backup_id: String) -> R<Option<String>> {
-    if backup_id.is_empty() || backup_id.contains(['/', '\\', '.']) { return Err("备份标识无效。".into()); }
-    let src = data_root(&state.config()).join("backups").join(format!("{backup_id}.zip"));
-    if !src.is_file() { return Err("备份文件不存在。".into()); }
-    let Some(dst) = rfd::FileDialog::new().set_title("导出备份包").add_filter("千面 DSH 备份", &["zip"]).set_file_name(format!("{backup_id}.zip")).save_file() else { return Ok(None); };
-    let dst = if dst.extension().is_none() { dst.with_extension("zip") } else { dst };
-    fs::copy(&src, &dst).map_err(|e| format!("导出失败：{e}"))?;
-    Ok(Some(util::normalize_path(&dst)))
+async fn restore_backup(app: tauri::AppHandle, state: tauri::State<'_, AppState>, backup_id: String, new_instance: bool) -> R<ActionResult> {
+    let state = state.inner().clone();
+    let progress = backup_progress(&app, "restore_backup");
+    run_blocking(move || {
+        let _guard = state.try_lock(BACKUP_OPERATION_LOCK, "备份与恢复")?;
+        backup::restore_backup_with_progress(&state, &backup_id, new_instance, &progress)
+    }).await
 }
 
 #[tauri::command]
-fn import_backup(state: tauri::State<'_, AppState>) -> R<Option<BackupMeta>> {
-    let Some(src) = rfd::FileDialog::new().set_title("导入备份包").add_filter("千面 DSH 备份", &["zip"]).pick_file() else { return Ok(None); };
-    backup::import_backup(&state, &src).map(Some)
+async fn delete_backup(state: tauri::State<'_, AppState>, backup_id: String) -> R<()> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let _guard = state.try_lock(BACKUP_OPERATION_LOCK, "备份与恢复")?;
+        backup::delete_backup(&state, &backup_id)
+    }).await
+}
+
+#[tauri::command]
+async fn export_backup(state: tauri::State<'_, AppState>, backup_id: String) -> R<Option<String>> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let _guard = state.try_lock(BACKUP_OPERATION_LOCK, "备份与恢复")?;
+        if backup_id.is_empty() || backup_id.contains(['/', '\\', '.']) { return Err("备份标识无效。".into()); }
+        let src = data_root(&state.config()).join("backups").join(format!("{backup_id}.zip"));
+        if !src.is_file() { return Err("备份文件不存在。".into()); }
+        let Some(dst) = rfd::FileDialog::new().set_title("导出备份包").add_filter("千面 DSH 备份", &["zip"]).set_file_name(format!("{backup_id}.zip")).save_file() else { return Ok(None); };
+        let dst = if dst.extension().is_none() { dst.with_extension("zip") } else { dst };
+        fs::copy(&src, &dst).map_err(|e| format!("导出失败：{e}"))?;
+        Ok(Some(util::normalize_path(&dst)))
+    }).await
+}
+
+#[tauri::command]
+async fn import_backup(app: tauri::AppHandle, state: tauri::State<'_, AppState>, source_zip: String) -> R<BackupMeta> {
+    let state = state.inner().clone();
+    let progress = backup_progress(&app, "import_backup");
+    run_blocking(move || {
+        let _guard = state.try_lock(BACKUP_OPERATION_LOCK, "备份与恢复")?;
+        backup::import_backup_with_progress(&state, Path::new(&source_zip), &progress)
+    }).await
 }
 
 #[tauri::command]
