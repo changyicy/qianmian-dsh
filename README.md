@@ -1,38 +1,45 @@
 # 千面 DSH · Qianmian DSH
 
-> **One DSH, a thousand faces.** 为 DeepSeek Harness 打造的多实例管理桌面端。
+> **One DSH, a thousand faces.** 为 DeepSeek Harness 打造的 Windows 多实例管理桌面端。
 
-千面 DSH 是一个面向 Windows 的 DeepSeek Harness 启动器：在一台电脑上创建多个相互隔离的 DSH 实例，分别管理运行环境、插件、会话、记忆与工作区，也能备份、迁移和恢复它们。
+千面 DSH 用 Tauri 2、Rust 和 Vue 3 重写：把 DeepSeek Harness 的运行时、配置、插件、数据和工作区收进彼此独立的实例目录，让它们在同一台电脑上互不打扰。
 
-![千面 DSH 主界面](docs/screenshots/dashboard.png)
+![千面 DSH 3.0 主界面](docs/screenshots/dashboard.png)
 
-## 功能
+## 下载使用（普通用户）
 
-- **多实例管理**：在一个面板查看全部实例及其运行状态，支持新建、启动、停止、切换窗口、编辑、复制和删除。实例独立运行，打开或关闭启动器不会停止其他实例。
-- **真正的实例隔离**：每个实例拥有自己的运行时、`DSH_HOME`、Electron 用户数据、配置、插件与会话目录。启动时使用实例专属的 profile，并把新实例的工作区登记写入自己的配置，不与其他实例或默认 DSH 共用。
-- **灵活创建**：可以从本机已有的完整 DSH 安装复制运行时，也可以把已下载并校验的版本安装为独立实例。复制实例会复制程序、配置、会话和插件，并为副本准备全新的空白工作区。
-- **备份与迁移**：支持完整备份、配置备份、插件备份和工作区备份。备份可导出为 ZIP、重新导入，并恢复为新实例；支持带内嵌运行时的兼容恢复包，恢复时会重定位旧路径并校验归档。
-- **版本下载**：从可配置的 HTTPS 更新源读取版本清单，下载安装包后校验 SHA-512，再交给官方安装程序处理。
-- **可维护性**：查看运行日志、打开实例或配置目录、调整停止等待时间与启动参数，并将整个数据目录迁移到其他磁盘。
+到 [Releases](https://github.com/changyicy/qianmian-dsh/releases/latest) 下载 `QianmianDsh_3.0.0_x64_portable.zip`，解压后双击其中的 `QianmianDsh.exe` 即可，不需要安装或运行任何开发工具。当前发布的是单文件免安装便携版（不是 NSIS 安装程序）。
 
-## 技术栈
+## 3.0 能做什么
 
-- **桌面框架**：[Tauri 2](https://tauri.app/)
-- **后端**：Rust（实例生命周期、归档与恢复、下载、配置与隔离）
-- **前端**：Vue 3 + Vite
-- **目标平台**：Windows 10 / 11 x64
+- **一键创建独立实例**：选择本机一份完整的 DSH 安装主程序，千面把整份安装复制到自己的版本目录，再建立该实例专属的配置、Electron 数据、插件和空白工作区。
+- **实例隔离**：启动时注入每个实例自己的 `DSH_HOME`、`--user-data-dir` 与工作区登记，清理继承的公共管理环境变量。开关启动器不会停掉正在运行的实例。
+- **日常管理**：启动、停止（超时只结束该实例的进程树）、查看详情与运行日志、打开实例目录、改名、删除到可恢复的回收目录，以及复制出带独立空白工作区的副本。
+- **备份与恢复**：支持完整、配置、插件、工作区 4 种备份；可以导出为 ZIP、重新导入、恢复到原实例，或把完整／配置／插件备份恢复成全新的独立实例。恢复自带运行时的旧实例包时无需源实例仍然存在。
+- **版本下载与安装**：从可配置的 HTTPS 更新源读取通道清单，下载后校验 SHA-512，再尝试调用官方 NSIS 安装程序把运行时放进启动器的版本目录。**这条下载安装链路尚未用官方线上安装包完成全链路实机验收**，界面会如实报告失败；创建实例目前最稳妥的来源仍是本机已安装的完整 DSH。
+- **设置**：管理实例存储位置及迁移、附加启动参数、正常退出等待时间和更新源。
 
-## 开发与构建
+## 普通用户需要装什么？
 
-### 环境要求
+| 场景 | 需要什么 |
+| --- | --- |
+| 运行发布包里的千面 DSH | Windows 10 / 11 x64；Microsoft Edge WebView2 Runtime（Windows 11 一般已有；精简版系统若缺少，需要装一次微软的 Evergreen Runtime）。**不需要** Node.js、Rust、Visual Studio、npm 或任何脚手架。 |
+| 在千面里创建并启动 DSH 实例 | 还需要一份 DeepSeek Harness 桌面程序作为运行时来源。千面安装包本身**不内嵌** DSH 运行时，因此空白电脑要先有官方 DSH 安装或可用的恢复包。 |
+| 从源码开发或自行构建 | 才需要 Node.js 20+、Rust stable、MSVC C++ 生成工具和 WebView2；见下文。 |
+
+千面把运行时复制到实例自己的目录，所以之后启动、停止和备份不要求源 DSH 一直留在原处；但首次创建不会凭空生成 DSH，也不会替你登录账号或下载模型。桌面图标、窗口内图标和安装程序图标使用同一套 3.0 蓝青渐变标识。
+
+## 从源码构建
+
+### 环境
 
 - Windows 10 / 11 x64
-- [Node.js](https://nodejs.org/) 20 或更高版本，以及 npm
-- [Rust](https://www.rust-lang.org/tools/install) stable、MSVC 工具链
-- Visual Studio 的「使用 C++ 的桌面开发」生成工具
-- Microsoft Edge WebView2 Runtime（Windows 11 通常已预装）
+- Node.js 20+ 与 npm
+- Rust stable 与 MSVC 工具链
+- Visual Studio「使用 C++ 的桌面开发」生成工具
+- Microsoft Edge WebView2 Runtime
 
-### 本地运行
+### 命令
 
 ```powershell
 git clone https://github.com/changyicy/qianmian-dsh.git
@@ -41,44 +48,32 @@ npm install
 npm run tauri dev
 ```
 
-### 生产构建
+生产构建：`npm run tauri build`。前端在 `dist/`，可执行文件在 `src-tauri/target/release/`，NSIS 安装程序位于 `src-tauri/target/release/bundle/nsis/`。
 
-```powershell
-npm run tauri build
-```
-
-**前端**构建产物在 `dist/`，**Rust 可执行文件**在 `src-tauri/target/release/`，打包后的安装程序位于 Tauri 生成的 bundle 目录中。
-
-### 测试
-
-```powershell
-cargo test --manifest-path src-tauri/Cargo.toml --lib
-```
-
-备份测试会在系统临时目录中创建隔离夹具，不会触碰真实实例。核心恢复路径覆盖：自包含快照不依赖源实例且不改写原工作区、普通完整备份恢复到私有工作区、仅工作区备份的限制等。
+后端库测试：`cargo test --manifest-path src-tauri/Cargo.toml --lib`。备份恢复测试在系统临时目录建立隔离夹具，不会触碰真实实例；界面验收使用隔离数据目录单独启动。
 
 ## 项目结构
 
 ```text
 .
-├─ src/                       # Vue 3 界面与交互
-│  ├─ App.vue                 # 页面、表单与调用 Tauri Commands
-│  ├─ style.css               # 主题与布局
-│  └─ assets/                 # 应用内图标与 Logo
+├─ src/                       # Vue 3 界面
+│  ├─ App.vue                 # 页面、表单与 Tauri Commands
+│  ├─ style.css               # 主题与紧凑布局
+│  └─ assets/                 # 应用内 3.0 标识
 ├─ src-tauri/
 │  ├─ src/
-│  │  ├─ lib.rs               # 命令注册与应用入口
+│  │  ├─ lib.rs               # 命令注册、窗口与入口
 │  │  ├─ instance.rs          # 创建、启动、停止、复制、删除、迁移
-│  │  ├─ backup.rs            # 备份、导入、恢复与归档清理
-│  │  ├─ download.rs          # 版本清单、下载与校验
-│  │  ├─ state.rs             # 配置、存储位置与并发操作锁
-│  │  ├─ models.rs            # 前后端共享数据结构
-│  │  └─ util.rs              # 路径、校验、原子写入等工具
+│  │  ├─ backup.rs            # 备份、导入、恢复与旧实例重定位
+│  │  ├─ download.rs          # 版本清单、下载、校验与安装
+│  │  ├─ state.rs             # 配置、存储位置与并发锁
+│  │  ├─ models.rs            # 共享数据结构
+│  │  └─ util.rs              # 路径、校验、原子写入等
 │  ├─ capabilities/           # Tauri 权限声明
 │  ├─ icons/                  # 桌面与安装包图标
 │  ├─ Cargo.toml
 │  └─ tauri.conf.json
-├─ docs/screenshots/          # README 截图
+├─ docs/screenshots/          # README 配图（真实界面）
 ├─ index.html
 ├─ package.json
 └─ vite.config.js
@@ -86,16 +81,17 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 
 ## 数据放在哪里
 
-启动器默认把自身数据放在 `%LOCALAPPDATA%\QianmianDsh`，其中的 `versions\` 为每个实例保存一份独立目录，另有备份和可恢复的回收目录。删除实例时目录先移入启动器的 `trash`，不会影响默认 DSH 数据或其他实例。存储位置可在「设置」中迁移。
+默认数据目录是 `%LOCALAPPDATA%\QianmianDsh`，配置与数据可分别位于 `%LOCALAPPDATA%\QianmianDsh\LauncherConfig.json` 和设置指定的 `dataRoot`。`versions\` 下每个实例是一份独立目录，另有备份、下载、日志与回收目录。删除实例时整份目录移入启动器的 `trash`，不影响默认 DSH 数据或其他实例；可在设置页迁移数据根目录，迁移前请先停止实例。
 
-备份包可能包含登录会话、私人配置、记忆和本地工作区文件。分享、提 issue 或上传日志前请先检查并清除敏感信息，不要把私人实例备份提交到仓库。
+备份可能包含登录会话、私人配置、记忆和工作区文件。公开分享前请自行检查敏感信息，不要把私人备份或日志上传到仓库。
 
 ## 已知限制
 
-- 当前为 Windows 专用实现，会调用 Windows 进程与资源管理器接口。
-- 千面提供实例隔离、环境和生命周期管理；具体模型、插件、远端服务及兼容性取决于所安装的 DeepSeek Harness 版本与对应插件。升级前建议先备份。
-- 兼容恢复包中的旧插件可能需要重新登录、补充外部程序或重新授权远端服务。
+- 当前只支持 Windows x64。本地构建的可执行文件没有商业代码签名，SmartScreen 可能提示未知发布者。
+- 千面负责实例隔离和生命周期，不提供模型或账号；插件、远端服务和旧版本的兼容性取决于对应的 DSH 与插件。恢复或升级后旧插件可能需要重新登录、补充外部程序或重新授权。
+- 安装包不包含 DeepSeek Harness 运行时。版本下载／静默安装仍属实验路径，失败时不会改动其他实例或默认 DSH。
+- 完整备份含工作区，可能很大；运行中的实例不能做完整备份。插件和外部服务的数据不保证全部位于实例目录内。
 
 ## 许可
 
-本项目以 [GNU General Public License v3.0 only](LICENSE) 发布。
+[GNU General Public License v3.0 only](LICENSE)
