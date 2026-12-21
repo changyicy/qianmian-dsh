@@ -40,6 +40,10 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib  # 后端测试
 - 仅支持 Windows x64；可执行文件未做商业代码签名，Windows SmartScreen 可能提示未知发布者。
 - 官网下载与解包依赖上游版本的可用性、包结构和网络；失败时会明确报错，不会视为成功。旧插件、恢复的数据及外部服务可能需要重新登录或配置。
 
+## 反馈
+
+问题、建议或兼容性反馈请提交到 [GitHub Issues](https://github.com/changyicy/qianmian-dsh/issues)。
+
 ## 许可
 
 [GNU General Public License v3.0 only](LICENSE)
