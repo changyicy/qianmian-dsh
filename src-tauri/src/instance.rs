@@ -246,18 +246,21 @@ pub fn create_instance(app: &AppHandle, state: &AppState, _input: CreateInput) -
     let input = _input;
     let cfg = state.config();
     ensure_layout(&cfg)?;
-    let name = validate_instance_name(&input.name)?;
+    let id = new_id();
+    // A name is optional for a new instance. The generated fallback is a real, unique name, never the old example label.
+    let name = if input.name.trim().is_empty() { format!("实例 {}", &id[..8]) } else { validate_instance_name(&input.name)? };
     ensure_unique_name(&cfg, &name, None)?;
-    let runtime = if input.runtime_exe.trim().is_empty() {
-        find_runtime(&data_root(&cfg), input.version.trim())?
+    let from_downloads = input.source.trim() == "download";
+    let runtime = if from_downloads {
+        crate::download::prepare_downloaded_runtime(state, input.version.trim())?
     } else {
+        if input.runtime_exe.trim().is_empty() { return Err("请选择本机 DSH 程序，或改用「官网最新版」。".into()); }
         let p = PathBuf::from(input.runtime_exe.trim());
         if !p.is_file() { return Err(format!("找不到运行时程序：{}", p.display())); }
         p
     };
     let source_dir = fs::canonicalize(runtime.parent().ok_or("运行时路径无效。")?).map_err(|e| format!("找不到安装目录：{e}"))?;
     let relative_exe = runtime.file_name().ok_or("运行时路径无效。")?;
-    let id = new_id();
     let store = store_dir(&cfg, &id);
     // Each instance is self-contained below the launcher root's versions directory.
     copy_runtime_install(&source_dir, &store)?;
@@ -272,9 +275,9 @@ pub fn create_instance(app: &AppHandle, state: &AppState, _input: CreateInput) -
         prepare_workspace(&workspace)?;
         ensure_workspace_registry(&store.join("config"), &workspace)?;
         let mut instance = Instance {
-            id: id.clone(), name, folder: format!("versions\\{id}"), version: input.version.trim().to_string(), source: if input.source.trim().is_empty() { "local".into() } else { input.source }, runtime_exe: runtime.to_string_lossy().to_string(), workspace: workspace.to_string_lossy().to_string(), created_at: now_iso(), ..Default::default()
+            id: id.clone(), name, folder: format!("versions\\{id}"), version: input.version.trim().to_string(), source: if from_downloads { "download".into() } else { "local".into() }, runtime_exe: runtime.to_string_lossy().to_string(), workspace: workspace.to_string_lossy().to_string(), created_at: now_iso(), ..Default::default()
         };
-        instance.history.push(HistoryEntry { action: "创建实例".into(), version: instance.version.clone(), at: now_iso(), note: "完整独立安装、插件、配置与工作区".into() });
+        instance.history.push(HistoryEntry { action: "创建实例".into(), version: instance.version.clone(), at: now_iso(), note: if from_downloads { "从千面下载文件夹的已校验离线包完整安装，程序、插件、配置与工作区相互独立".into() } else { "从本机完整安装目录复制，插件、配置与工作区相互独立".into() } });
         refresh(&mut instance, &cfg);
         save_raw(&cfg, &instance)?;
         Ok(instance)
@@ -305,7 +308,7 @@ fn find_runtime(root: &Path, version: &str) -> Result<PathBuf, String> {
             }
         }
     }
-    candidates.into_iter().next().ok_or_else(|| "尚未安装该版本的 DSH 运行时。请先到「下载管理」安装，或在创建时指定已安装的运行时程序。".into())
+    candidates.into_iter().next().ok_or_else(|| "尚未安装该版本的 DSH 运行时。请在创建实例时从官网获取最新版，或改为选择本机程序。".into())
 }
 
 pub fn update_instance(state: &AppState, id: &str, name: String, workspace: String) -> Result<Instance, String> {
@@ -457,17 +460,8 @@ pub fn delete_instance(state: &AppState, id: &str) -> Result<ActionResult, Strin
     let instance = get_instance(&cfg, id)?;
     if instance.status == "running" { return Err("请先停止该实例，再删除。".into()); }
     let store = store_dir(&cfg, id);
-    fs::create_dir_all(data_root(&cfg).join("trash")).map_err(|e| e.to_string())?;
-    let target = data_root(&cfg).join("trash").join(format!("{}-{}", instance.name, compact_time()));
-    match fs::rename(&store, &target) {
-        Ok(_) => {}
-        Err(_) => {
-            // Cross-volume fallback: copy then remove only our own instance directory.
-            copy_tree(&store, &target, &|_| true)?;
-            remove_dir_checked(&instances_dir(&cfg), &store)?;
-        }
-    }
-    Ok(ActionResult { message: format!("已删除实例「{}」；整个版本目录（含其工作区）已移入启动器根目录的 trash，可手动找回。", instance.name), instance: None, backup: None })
+    crate::recycle::move_to_recycle_bin(&store)?;
+    Ok(ActionResult { message: format!("已将实例「{}」移入 Windows 回收站，可在回收站中还原。", instance.name), instance: None, backup: None })
 }
 
 pub fn duplicate_instance(state: &AppState, id: &str) -> Result<Instance, String> {

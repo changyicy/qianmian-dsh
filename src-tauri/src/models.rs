@@ -111,18 +111,23 @@ pub struct Dashboard {
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseInfo {
     pub version: String,
+    pub tag: String,
     pub url: String,
     pub size: u64,
-    pub sha512: String,
+    pub sha256: String,
     pub release_date: String,
     pub channel: String,
     pub file_name: String,
+    pub downloaded: bool,
+    pub downloaded_path: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadTask {
     pub id: String,
+    #[serde(default)]
+    pub created_at: String,
     pub version: String,
     pub url: String,
     pub file_name: String,

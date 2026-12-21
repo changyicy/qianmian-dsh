@@ -2,6 +2,7 @@ mod backup;
 mod download;
 mod instance;
 mod models;
+mod recycle;
 mod state;
 mod util;
 
@@ -99,16 +100,25 @@ fn set_config(state: tauri::State<'_, AppState>, next: Config) -> R<Config> {
 fn migrate_storage(state: tauri::State<'_, AppState>, new_root: String) -> R<String> { instance::migrate_storage(&state, new_root) }
 
 #[tauri::command]
-fn check_releases(state: tauri::State<'_, AppState>) -> R<Vec<ReleaseInfo>> { download::check_releases(&state) }
+fn get_latest_release(state: tauri::State<'_, AppState>) -> R<ReleaseInfo> { download::latest_release(&state) }
+
+#[tauri::command]
+fn list_downloaded_versions(state: tauri::State<'_, AppState>) -> R<Vec<ReleaseInfo>> { download::downloaded_versions(&state) }
 
 #[tauri::command]
 fn list_downloads(state: tauri::State<'_, AppState>) -> Vec<DownloadTask> { download::list_downloads(&state) }
 
 #[tauri::command]
-fn start_download(state: tauri::State<'_, AppState>, release: ReleaseInfo) -> R<DownloadTask> { download::start_download(&state, release) }
+fn start_latest_download(state: tauri::State<'_, AppState>) -> R<DownloadTask> { download::start_latest_download(&state) }
 
 #[tauri::command]
-fn install_downloaded(state: tauri::State<'_, AppState>, task_id: String) -> R<String> { download::install_downloaded(&state, &task_id) }
+fn pause_download(state: tauri::State<'_, AppState>, id: String) -> R<DownloadTask> { download::pause_download(&state, &id) }
+
+#[tauri::command]
+fn resume_download(state: tauri::State<'_, AppState>, id: String) -> R<DownloadTask> { download::resume_download(&state, &id) }
+
+#[tauri::command]
+fn delete_download(state: tauri::State<'_, AppState>, id: String) -> R<()> { download::delete_download(&state, &id) }
 
 #[tauri::command]
 async fn create_backup(app: tauri::AppHandle, state: tauri::State<'_, AppState>, instance_id: String, kind: String, note: Option<String>) -> R<BackupMeta> {
@@ -198,7 +208,7 @@ fn read_log_tail(path: &Path, max_lines: usize) -> R<String> {
 #[tauri::command]
 fn open_instance_folder(state: tauri::State<'_, AppState>, instance_id: String) -> R<()> {
     let cfg = state.config();
-    let path = if instance_id == "root" { data_root(&cfg) } else if instance_id == "launcher" { config_file().parent().unwrap_or(Path::new(".")).to_path_buf() } else { PathBuf::from(instance::get_instance(&cfg, &instance_id)?.store_path) };
+    let path = if instance_id == "root" { data_root(&cfg) } else if instance_id == "launcher" { config_file().parent().unwrap_or(Path::new(".")).to_path_buf() } else if instance_id == "downloads" { data_root(&cfg).join("downloads") } else { PathBuf::from(instance::get_instance(&cfg, &instance_id)?.store_path) };
     fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     std::process::Command::new("explorer.exe").arg(&path).spawn().map_err(|e| e.to_string())?;
     Ok(())
@@ -220,7 +230,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            get_dashboard, get_instance, create_instance, update_instance, start_instance, stop_instance, delete_instance, duplicate_instance, pick_folder, pick_file, set_config, migrate_storage, check_releases, list_downloads, start_download, install_downloaded, create_backup, list_backups, restore_backup, delete_backup, export_backup, import_backup, read_logs, open_instance_folder
+            get_dashboard, get_instance, create_instance, update_instance, start_instance, stop_instance, delete_instance, duplicate_instance, pick_folder, pick_file, set_config, migrate_storage, get_latest_release, list_downloaded_versions, list_downloads, start_latest_download, pause_download, resume_download, delete_download, create_backup, list_backups, restore_backup, delete_backup, export_backup, import_backup, read_logs, open_instance_folder
         ])
         .run(tauri::generate_context!())
         .expect("启动千面 DSH 失败");

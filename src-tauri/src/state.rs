@@ -3,12 +3,22 @@ use crate::util::atomic_write;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+
+/// Per-download cooperative controls. The worker polls these between small reads,
+/// so pausing stops network traffic promptly and resumes from the last written byte.
+#[derive(Default)]
+pub struct DownloadControl {
+    pub pause: AtomicBool,
+    pub cancel: AtomicBool,
+}
 
 pub struct Inner {
     pub config: Mutex<Config>,
     pub ops: Mutex<HashSet<String>>,
     pub tasks: Mutex<HashMap<String, DownloadTask>>,
+    pub controls: Mutex<HashMap<String, Arc<DownloadControl>>>,
 }
 
 #[derive(Clone)]
@@ -21,6 +31,7 @@ impl AppState {
             config: Mutex::new(cfg),
             ops: Mutex::new(HashSet::new()),
             tasks: Mutex::new(HashMap::new()),
+            controls: Mutex::new(HashMap::new()),
         })))
     }
 

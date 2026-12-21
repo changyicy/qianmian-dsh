@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
@@ -8,10 +8,11 @@ const loading = ref(true)
 const busy = ref('')
 const dash = reactive({ appVersion: '', config: {}, instances: [], runningCount: 0, configFile: '' })
 const backups = ref([])
-const releases = ref([])
+const localVersions = ref([])
+const latest = ref(null)
 const downloads = ref([])
 const checking = ref(false)
-const feedError = ref('')
+const latestError = ref('')
 const toast = reactive({ text: '', bad: false, timer: null })
 const job = reactive({ active: false, operation: '', title: '', detail: '', percent: null, startedAt: 0, now: 0 })
 const jobPercent = computed(() => job.percent === null ? null : Math.min(100, Math.max(0, Math.round(job.percent))))
@@ -28,10 +29,9 @@ const nav = [
   { id: 'home', label: '实例首页', ico: '◈' },
   { id: 'create', label: '创建实例', ico: '＋' },
   { id: 'backups', label: '备份管理', ico: '▣' },
-  { id: 'downloads', label: '下载管理', ico: '↓' },
   { id: 'settings', label: '设置', ico: '⚙' },
 ]
-const titles = { home: '让每个实例，各得其所。', create: '创建新实例', backups: '备份管理', downloads: '下载管理', settings: '设置' }
+const titles = { home: '让每个实例，各得其所。', create: '创建新实例', backups: '备份管理', settings: '设置' }
 const kindNames = { full: '完整备份', config: '配置备份', plugins: '插件备份', workspace: '工作区备份' }
 const statusNames = { running: '运行中', starting: '启动中', notRunning: '未启动', stopped: '已停止', error: '异常退出' }
 
@@ -48,14 +48,13 @@ async function refresh(quiet = false) {
     const d = await call('get_dashboard')
     Object.assign(dash, d)
     if (page.value === 'backups') backups.value = await call('list_backups')
-    if (page.value === 'downloads') downloads.value = await call('list_downloads')
   } catch (e) { if (!quiet) notify(e.message, true) }
   finally { loading.value = false }
 }
 function go(id) {
   page.value = id
   if (id === 'backups') loadBackups()
-  if (id === 'downloads') { loadDownloads(); if (!releases.value.length && !feedError.value) loadReleases() }
+  if (id === 'create') loadCreateData()
   if (id === 'settings') resetSettings()
 }
 function beginJob(operation, title, detail) {
@@ -89,33 +88,56 @@ async function act(key, fn, ok, progress = null) {
 const start = (i) => act('start-' + i.id, () => call('start_instance', { id: i.id }), `「${i.name}」已启动`)
 const stop = (i) => act('stop-' + i.id, () => call('stop_instance', { id: i.id }), `「${i.name}」已停止`)
 const duplicate = (i) => act('copy-' + i.id, () => call('duplicate_instance', { id: i.id }), r => `已创建「${r.name}」，程序、配置、会话与插件已复制，工作区是新的空白目录。`)
-async function remove(i) {
-  if (!confirm(`删除实例「${i.name}」？\n\n整个 versions\\${i.id} 目录（含程序、配置、会话、插件和其中的工作区文件）会移入启动器的回收目录 trash，不会影响其他实例。`)) return
-  await act('delete-' + i.id, () => call('delete_instance', { id: i.id }), r => r.message)
-}
 function formatSize(n) { if (!n) return '0 B'; if (n > 1073741824) return (n / 1073741824).toFixed(2) + ' GB'; if (n > 1048576) return (n / 1048576).toFixed(1) + ' MB'; if (n > 1024) return (n / 1024).toFixed(1) + ' KB'; return n + ' B' }
 function formatTime(s) { if (!s) return '—'; const d = new Date(s); return isNaN(d) ? s : d.toLocaleString('zh-CN', { hour12: false }) }
 function shortPath(p) { return p || '—' }
-// Create
-const form = reactive({ name: '', version: 'local', runtimeExe: '', source: 'local', advanced: false })
+// Create — downloaded versions are the first choice; the only remote source is the official
+// desktop download endpoint. Download controls live here instead of a separate workbench page.
+const form = reactive({ name: '', version: '', runtimeExe: '', source: 'download' })
+const readyToCreate = computed(() => !busy.value && (form.source === 'download' ? !!form.version : !!form.runtimeExe.trim()))
+watch(localVersions, list => {
+  if (!list.some(r => r.version === form.version)) form.version = list[0]?.version || ''
+}, { immediate: true })
 async function createInstance() {
-  const inst = await act('create', () => call('create_instance', { input: { name: form.name, version: form.version, runtimeExe: form.runtimeExe, source: form.source } }), r => `实例「${r.name}」已安装`)
-  if (inst) { form.name = ''; go('home') }
+  if (busy.value) return
+  const fromDownloads = form.source === 'download'
+  if (fromDownloads && !form.version) return notify('还没有已下载版本，请先在上方获取官网最新版，或选择「② 选择本机程序」。', true)
+  if (!fromDownloads && !form.runtimeExe.trim()) return notify('请先选择本机 DSH 程序。', true)
+  const inst = await act('create', () => call('create_instance', { input: { name: form.name, version: fromDownloads ? form.version : 'local', runtimeExe: fromDownloads ? '' : form.runtimeExe, source: fromDownloads ? 'download' : 'local' } }), r => `实例「${r.name}」已安装`)
+  if (inst) { form.name = ''; form.runtimeExe = ''; go('home') }
 }
 async function pickRuntime() { try { const p = await call('pick_file', { title: '选择 DSH 运行时程序', filters: [['exe']] }); if (p) form.runtimeExe = p } catch (e) { notify(e.message, true) } }
 
 // Detail / edit / logs
 const detail = ref(null)
-const editing = ref(false)
+const editOpen = ref(false)
+const confirmDelete = ref(false)
+const editTarget = ref(null)
 const edit = reactive({ name: '' })
 const showLogs = ref(null)
 const logText = ref('')
-function openDetail(i) { detail.value = i; editing.value = false; loadDetail(i.id) }
+function openDetail(i) { detail.value = i; loadDetail(i.id) }
 async function loadDetail(id) { try { detail.value = await call('get_instance', { id }) } catch { detail.value = null } }
-function beginEdit() { edit.name = detail.value.name; editing.value = true }
+function openEdit(i) { editTarget.value = i; edit.name = i.name; confirmDelete.value = false; editOpen.value = true }
 async function saveEdit() {
-  const r = await act('edit', () => call('update_instance', { id: detail.value.id, name: edit.name }), '实例名称已更新')
-  if (r) { detail.value = r; editing.value = false }
+  if (!edit.name.trim()) return notify('实例名称不能为空。', true)
+  const r = await act('edit', () => call('update_instance', { id: editTarget.value.id, name: edit.name, workspace: editTarget.value.workspace }), '实例名称已更新')
+  if (r) { editTarget.value = r; if (detail.value?.id === r.id) detail.value = r; editOpen.value = false }
+}
+async function removeFromEdit() {
+  const i = editTarget.value
+  if (!i || busy.value) return
+  if (!confirmDelete.value) { confirmDelete.value = true; return }
+  const r = await act('delete-' + i.id, () => call('delete_instance', { id: i.id }), r => r.message)
+  if (r) { if (detail.value?.id === i.id) detail.value = null; editOpen.value = false; confirmDelete.value = false; editTarget.value = null }
+}
+function relativePath(p) {
+  if (!p || !detail.value?.storePath) return p || '—'
+  const root = detail.value.storePath.replace(/\//g, '\\').replace(/\\+$/, '')
+  const full = p.replace(/\//g, '\\')
+  if (full.toLowerCase().startsWith((root + '\\').toLowerCase())) return full.slice(root.length + 1)
+  if (full.toLowerCase() === root.toLowerCase()) return '.'
+  return full
 }
 async function viewLogs(id, title) {
   showLogs.value = title; logText.value = '正在读取…'
@@ -160,22 +182,37 @@ async function importBackup() {
   if (m) await loadBackups()
 }
 
-// Downloads
-async function loadDownloads() { try { downloads.value = await call('list_downloads') } catch (e) { notify(e.message, true) } }
-async function loadReleases() {
+// Official latest download and task controls
+async function loadDownloads() {
+  try { downloads.value = await call('list_downloads') } catch (e) { notify(e.message, true) }
+}
+async function loadLocalVersions() {
+  try { localVersions.value = await call('list_downloaded_versions') } catch (e) { notify(e.message, true) }
+}
+async function loadLatest() {
   if (checking.value) return
-  checking.value = true; feedError.value = ''
-  try { releases.value = await call('check_releases') } catch (e) { releases.value = []; feedError.value = e.message }
+  checking.value = true; latestError.value = ''
+  try { latest.value = await call('get_latest_release') } catch (e) { latestError.value = e.message }
   finally { checking.value = false }
 }
-async function downloadRelease(r) { const t = await act('dl', () => call('start_download', { release: r }), '已开始下载，完成后会自动校验 SHA-512'); if (t) loadDownloads() }
-async function installTask(t) { const msg = await act('install', () => call('install_downloaded', { taskId: t.id }), m => m); await refresh(true) }
+async function loadCreateData() { loadDownloads(); loadLocalVersions(); await loadLatest() }
+const latestTask = computed(() => downloads.value.find(t => ['queued', 'downloading', 'paused', 'verifying'].includes(t.status)) || [...downloads.value].reverse().find(t => t.version === latest.value?.version) || null)
+const latestReady = computed(() => localVersions.value.some(v => v.version === latest.value?.version))
+const taskStatusNames = { queued: '即将开始', downloading: '正在下载', paused: '已暂停', verifying: '正在校验', downloaded: '已下载 · 校验通过', failed: '下载中断' }
+async function downloadLatest() { await act('latest-download', () => call('start_latest_download'), '已开始从 DeepSeek 官网获取最新版'); await loadDownloads() }
+async function pauseTask(t) { await act('pause-' + t.id, () => call('pause_download', { id: t.id }), '已暂停，已下载的进度会保留。'); await loadDownloads() }
+async function resumeTask(t) { await act('resume-' + t.id, () => call('resume_download', { id: t.id }), '已继续下载，将从上次停下的位置接着获取。'); await loadDownloads() }
+async function deleteTask(t) { await act('discard-' + t.id, () => call('delete_download', { id: t.id }), '未完成的下载任务及临时数据已清除。'); await loadDownloads() }
+async function openDownloadsFolder() { await act('open-downloads', () => call('open_instance_folder', { instanceId: 'downloads' })) }
+watch(() => downloads.value.map(t => `${t.id}:${t.status}`).join('|'), () => {
+  if (page.value === 'create' && downloads.value.some(t => t.status === 'downloaded')) { loadLocalVersions(); loadDownloads() }
+})
 
 // Settings
-const settings = reactive({ dataRoot: '', downloadFeed: '', channel: 'stable', args: '', stopTimeoutSeconds: 8 })
-function resetSettings() { const c = dash.config; settings.dataRoot = c.dataRoot; settings.downloadFeed = c.downloadFeed; settings.channel = c.channel; settings.args = (c.launchArgs || []).join('\n'); settings.stopTimeoutSeconds = c.stopTimeoutSeconds }
+const settings = reactive({ dataRoot: '', args: '', stopTimeoutSeconds: 8 })
+function resetSettings() { const c = dash.config; settings.dataRoot = c.dataRoot; settings.args = (c.launchArgs || []).join('\n'); settings.stopTimeoutSeconds = c.stopTimeoutSeconds }
 async function saveSettings() {
-  const next = { ...dash.config, downloadFeed: settings.downloadFeed, channel: settings.channel, args: undefined, launchArgs: settings.args.split(/\r?\n/).map(s => s.trim()).filter(Boolean), stopTimeoutSeconds: Number(settings.stopTimeoutSeconds) }
+  const next = { ...dash.config, args: undefined, launchArgs: settings.args.split(/\r?\n/).map(s => s.trim()).filter(Boolean), stopTimeoutSeconds: Number(settings.stopTimeoutSeconds) }
   delete next.args
   const c = await act('saveconfig', () => call('set_config', { next }), '设置已保存')
   if (c) resetSettings()
@@ -190,7 +227,7 @@ async function openData(kind = 'root') { await act('open', () => call('open_inst
 
 onMounted(async () => {
   try { unlistenProgress = await listen('backup-progress', event => onBackupProgress(event.payload)) } catch (e) { notify('无法监听备份进度：' + (e?.message || e), true) }
-  await refresh(); resetSettings(); loadBackups(); pollTimer = setInterval(async () => { await refresh(true); if (page.value === 'downloads') await loadDownloads() }, 2200)
+  await refresh(); resetSettings(); loadBackups(); pollTimer = setInterval(async () => { await refresh(true); if (page.value === 'create') await loadDownloads() }, 2200)
 })
 onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); if (unlistenProgress) unlistenProgress() })
 </script>
@@ -206,7 +243,7 @@ onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); i
     <div class="side-foot"><b>一机千面，互不打扰</b><p>每个实例都有自己的配置、会话与工作区。</p></div>
   </aside>
   <main class="main">
-    <header class="top"><div class="crumb">工作台 <span>／</span> <b>{{ nav.find(n => n.id === page)?.label }}</b></div><div class="top-right"><span class="online-pill"><i class="dot"></i>启动器在线</span><span>v{{ dash.appVersion || '3.0.1' }}</span></div></header>
+    <header class="top"><div class="crumb">工作台 <span>／</span> <b>{{ nav.find(n => n.id === page)?.label }}</b></div><div class="top-right"><span class="online-pill"><i class="dot"></i>启动器在线</span><span>v{{ dash.appVersion || '3.2.0' }}</span></div></header>
     <div class="scroll">
       <transition name="fade" mode="out-in"><div :key="page" class="page">
 
@@ -215,20 +252,21 @@ onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); i
           <div class="hero"><div><div class="eyebrow">DEEPSEEK HARNESS · LAUNCHER</div><h1>千面 DSH</h1><p class="sub">让每个实例，各得其所。独立的配置、数据和工作区，一台电脑也能拥有千种可能。</p></div><button class="btn primary lg" @click="go('create')">＋ 新建实例</button></div>
           <div class="summary"><div><span class="sum-ico">◈</span><div><b>{{ dash.instances.length }}</b><span>全部实例</span></div></div><div><span class="sum-ico" style="background:#e9f8f2">●</span><div><b>{{ dash.runningCount }}</b><span>正在运行</span></div></div><div><span class="sum-ico" style="background:#fff5df">▣</span><div><b>{{ backups.length }}</b><span>本地备份</span></div></div></div>
           <div v-if="loading" class="loading"><span class="spin">◌</span> 正在读取实例…</div>
-          <div v-else-if="!dash.instances.length" class="empty"><img class="orb" src="./assets/qianmian-logo.png" alt="" /><h2>还没有实例，先安装一个吧</h2><p>起个名字就能一键安装。程序、插件、配置和工作区都会放在该实例自己的文件夹里。</p><button class="btn primary lg" @click="go('create')">安装第一个实例</button></div>
+          <div v-else-if="!dash.instances.length" class="empty"><img class="orb" src="./assets/qianmian-logo.png" alt="" /><h2>还没有实例，先安装一个吧</h2><p>安装可以不填名称。程序、插件、配置和工作区都会放在该实例自己的文件夹里。</p><button class="btn primary lg" @click="go('create')">安装第一个实例</button></div>
           <div v-else><div class="section-title"><h2>我的实例</h2><span class="count">共 {{ dash.instances.length }} 个</span></div>
             <div class="cards"><article v-for="i in dash.instances" :key="i.id" class="card" :class="{ run: i.status === 'running' }">
               <div class="card-head"><div class="card-title"><span class="card-ico">◈</span><b>{{ i.name }}</b></div><span class="state-tag" :class="{ run: i.status === 'running', err: i.status === 'error' }">{{ statusNames[i.status] || i.status }}</span></div>
-              <div class="path" :title="i.workspace">📁 {{ i.workspace }}</div>
+              <button type="button" class="path path-link" :title="'打开实例文件夹：' + i.storePath" :disabled="!!busy" @click="openFolder(i.id)"><span class="path-folder">▱</span><span class="path-text">{{ i.storePath }}</span><span class="path-open">打开 ↗</span></button>
               <div v-if="i.lastError" class="errbox">{{ i.lastError }}</div>
               <div class="tags"><span class="ver">DSH {{ i.version || '本地' }}</span><span>{{ i.pid ? 'PID ' + i.pid : '未占用端口' }}</span></div>
               <div class="actions">
-                <button v-if="i.status === 'running'" class="btn soft sm" :disabled="!!busy" @click="stop(i)">{{ busy === 'stop-' + i.id ? '停止中…' : '■ 停止' }}</button>
+                <button v-if="i.status === 'running'" class="btn primary sm" :disabled="!!busy" @click="stop(i)">{{ busy === 'stop-' + i.id ? '停止中…' : '■ 停止' }}</button>
                 <button v-else class="btn primary sm" :disabled="!!busy" @click="start(i)">{{ busy === 'start-' + i.id ? '启动中…' : '▶ 启动' }}</button>
                 <button class="btn ghost sm" @click="openDetail(i)">详情</button>
+                <button class="btn ghost sm" @click="openEdit(i)">编辑</button>
                 <button class="btn ghost sm" :disabled="!!busy || i.status === 'running'" title="复制程序、配置、会话与插件，工作区为空白" @click="duplicate(i)">复制</button>
                 <button class="btn ghost sm" @click="openBackup(i.id)">备份</button>
-                <button class="btn danger sm" :disabled="!!busy || i.status === 'running'" @click="remove(i)">删除</button>
+                <!-- 打开文件夹入口合并到上方实例路径，最外层只保留五类操作。 -->
               </div>
             </article></div>
           </div>
@@ -236,15 +274,45 @@ onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); i
 
         <!-- 创建 -->
         <template v-else-if="page === 'create'">
-          <div class="hero"><div><h1>安装新实例</h1><p class="sub">起个名字，选好本机的 DSH 程序，剩下的交给千面。首次启动会是全新的 DSH，需要单独配置登录与插件。</p></div></div>
-          <div class="panel" style="max-width:680px">
-            <div class="field"><label>实例名称</label><input class="input" v-model="form.name" maxlength="40" placeholder="例如：写作助手" @keyup.enter="createInstance"></div>
+          <div class="hero"><div><h1>安装新实例</h1><p class="sub">优先使用千面下载文件夹里已校验的版本；需要更新时，直接在这里从 DeepSeek 官网获取最新版。也可以选择本机已有程序。</p></div></div>
+          <div class="panel create-panel">
+            <div class="field"><label>实例名称 <span class="optional">可不填</span></label><input class="input" v-model="form.name" maxlength="40" placeholder="留空即可，千面会自动生成不重复的实例名称" @keyup.enter="createInstance"></div>
             <div class="field"><label>专属工作区</label><small style="margin-top:0;color:#526782">自动创建在实例目录的 <b class="mono">workspace</b> 中。每个实例各用各的，不需要选择外部目录。</small></div>
             <div class="divider"></div>
-            <div class="field"><label>DSH 安装来源（本机完整安装包的主程序）</label><div class="inline"><input class="input" v-model="form.runtimeExe" placeholder="例如 C:\Program Files\DeepSeek Harness\DeepSeek Harness.exe"><button class="btn ghost" @click="pickRuntime">选择程序…</button></div><small>启动器会把该程序的完整安装目录复制到本实例自己的文件夹，并自动建立 plugins、workspace 和 config。复制完成后新实例不再依赖源安装；源 DSH 不会被改动。</small></div>
-            <div class="field"><label>版本标记</label><input class="input" v-model="form.version" placeholder="例如 0.3.0-rc.4 或 local"></div>
-            <div class="warn">安装后所有数据都在实例自己的目录中：程序、插件、配置、会话和项目文件互不共享。完整复制需要一点时间，请耐心等待。</div>
-            <div class="row"><button class="btn primary lg" :disabled="!!busy || !form.name.trim()" @click="createInstance">{{ busy === 'create' ? '正在复制安装…' : '一键安装实例' }}</button><button class="btn ghost" @click="form.name='';form.runtimeExe=''">清空</button></div>
+            <div class="field"><label>DSH 安装来源</label>
+              <div class="source-tabs">
+                <button type="button" :class="{ on: form.source === 'download' }" @click="form.source = 'download'"><b>① 已下载版本 <em>优先</em></b><span>从千面下载文件夹读取，已校验、可离线安装</span></button>
+                <button type="button" :class="{ on: form.source === 'local' }" @click="form.source = 'local'"><b>② 选择程序</b><span>复制本机已有的完整安装目录</span></button>
+              </div>
+            </div>
+            <template v-if="form.source === 'download'">
+              <template v-if="localVersions.length">
+                <div class="field local-field"><label>从千面下载文件夹选择版本</label><div class="local-version-pick"><span class="ok-badge">✓ 本地已有</span><select v-if="localVersions.length > 1" class="input" v-model="form.version"><option v-for="r in localVersions" :key="r.version" :value="r.version">DSH Desktop {{ r.version }} · {{ formatSize(r.size) }}</option></select><b v-else>DSH Desktop {{ localVersions[0].version }}</b><span class="local-meta">{{ formatSize(localVersions.find(r => r.version === form.version)?.size) }} · Windows x64 · 安装包已校验</span></div><small class="hint">只需选择已下载的版本即可安装。开始时会重新核对安装包 SHA-256，通过后在千面专属目录内解包并复制到独立实例；不改动系统里已有的 DSH，也不会弹出安装向导，无需再次联网下载。</small></div>
+              </template>
+              <div v-else class="local-empty"><span class="local-empty-ico">↓</span><div><b>下载文件夹里还没有安装包</b><p>获取一次官网最新版，下载校验完成后会自动出现在这里。也可以在下方切换到「② 选择本机程序」。</p></div></div>
+
+              <section class="official-card" aria-label="DeepSeek 官网最新版下载">
+                <div class="official-head"><div class="official-brand"><span class="official-mark">DS</span><div><b>DeepSeek 官网 <span class="official-tag">唯一官方源</span></b><small>始终获取当前最新版，不再列出历史版本</small></div></div><button type="button" class="btn ghost sm" :disabled="checking" @click="loadLatest"><span v-if="checking" class="spin">◌</span>{{ checking ? '正在检查…' : '↻ 刷新最新版' }}</button></div>
+                <div v-if="latestError && !latest" class="official-error"><b>暂时无法获取官网最新版信息</b><span>{{ latestError }}</span><button type="button" class="btn soft sm" :disabled="checking" @click="loadLatest">重新检查</button></div>
+                <div v-else-if="checking && !latest" class="official-loading"><span class="spin">◌</span><span>正在连接 download.deepseek.com，确认当前最新版…</span></div>
+                <template v-else-if="latest">
+                  <div class="official-main"><div><div class="official-title">DSH Desktop {{ latest.version }} <span v-if="latestReady" class="pill ok">✓ 已下载</span><span v-else class="pill">官网最新版</span></div><div class="official-facts"><span>Windows x64</span><i></i><span>{{ formatSize(latest.size) }}</span><template v-if="latest.releaseDate"><i></i><span>更新于 {{ formatTime(latest.releaseDate) }}</span></template></div><div class="official-file"><span class="mono">{{ latest.fileName }}</span></div></div><div class="official-action"><button v-if="latestReady" class="btn done-btn sm" disabled>✓ 已就绪</button><button v-else class="btn primary" :disabled="!!busy || (latestTask && ['queued','downloading','verifying'].includes(latestTask.status))" @click="downloadLatest">{{ busy === 'latest-download' ? '正在连接官网…' : '↓ 获取官网最新版' }}</button></div></div>
+                  <div v-if="latestError" class="official-offline">{{ latestError }} 已下载的本地版本不受影响。</div>
+                  <div class="download-flow" v-if="latestTask && !(latestReady && latestTask.status === 'downloaded')">
+                    <div class="download-flow-head"><div><span class="download-kicker">下载任务</span><b>DSH Desktop {{ latestTask.version }}</b><span class="pill" :class="{ ok: latestTask.status === 'downloaded', err: latestTask.status === 'failed', warn: latestTask.status === 'paused' }">{{ taskStatusNames[latestTask.status] || latestTask.status }}</span></div><div class="download-numbers"><b>{{ formatSize(latestTask.downloaded) }}</b><span>/ {{ formatSize(latestTask.total || latest.size) }}</span><span v-if="latestTask.speed" class="download-speed">{{ formatSize(latestTask.speed) }}/s</span></div></div>
+                    <div class="bar download-bar" :class="{ paused: latestTask.status === 'paused', failed: latestTask.status === 'failed' }"><i :style="{ width: (latestTask.total ? Math.min(100, latestTask.downloaded / latestTask.total * 100) : 0) + '%' }"></i></div>
+                    <div class="download-foot"><div class="download-note"><span v-if="latestTask.error" class="download-error">{{ latestTask.error }}</span><span v-else-if="latestTask.status === 'paused'">进度已保留，点击继续后会从停下的位置续传。</span><span v-else-if="latestTask.status === 'downloading'">正在从官网分段传输，可随时暂停；完成后自动校验 SHA-256。</span><span v-else-if="latestTask.status === 'verifying'">文件已接收完整，正在计算 SHA-256 并保存校验记录…</span><span v-else-if="latestTask.status === 'queued'">正在准备与官网的连接…</span><span v-else-if="latestTask.status === 'failed'">临时数据已清理，可以重试获取官网最新版。</span></div><div class="download-actions"><button v-if="latestTask.status === 'downloading' || latestTask.status === 'queued'" class="btn soft sm" :disabled="!!busy" @click="pauseTask(latestTask)">Ⅱ 暂停下载</button><button v-if="latestTask.status === 'paused'" class="btn primary sm" :disabled="!!busy" @click="resumeTask(latestTask)">▶ 继续下载</button><button v-if="latestTask.status === 'failed'" class="btn primary sm" :disabled="!!busy" @click="downloadLatest">↻ 重新下载</button><button v-if="['paused','failed','downloading','queued'].includes(latestTask.status)" class="btn ghost sm delete-download-btn" :disabled="!!busy" @click="deleteTask(latestTask)">{{ ['downloading','queued'].includes(latestTask.status) ? '取消并删除任务' : '删除任务' }}</button></div></div>
+                  </div>
+                </template>
+                <div class="official-foot"><span>官方直连 · 不经过第三方仓库 · 校验通过后才用于安装</span><button type="button" class="link-btn" :disabled="!!busy" @click="openDownloadsFolder">打开千面下载文件夹 ↗</button></div>
+              </section>
+              <div class="download-safe"><span>◆</span><p>安装包只保存在千面的专属下载文件夹。下载完成后才显示「已下载」，有中断也不会把半成品当作安装包；创建实例时会再次验证，并只在千面目录内解包，不运行安装程序，也不改动系统里已有的 DSH。</p></div>
+            </template>
+            <template v-else>
+              <div class="field"><label>DSH 主程序</label><div class="inline"><input class="input" v-model="form.runtimeExe" placeholder="选择 DSH 安装目录里的主程序（.exe）"><button class="btn ghost" @click="pickRuntime">选择程序…</button></div><small>启动器会把该程序的完整安装目录复制到本实例自己的文件夹，并自动建立 plugins、workspace 和 config。复制完成后新实例不再依赖源安装；源 DSH 不会被改动。</small></div>
+            </template>
+            <div class="warn">安装后所有数据都在实例自己的目录中：程序、插件、配置、会话和项目文件互不共享。若在「编辑」里删除实例，只会移入 Windows 回收站，不会影响其他实例。</div>
+            <div class="row"><button class="btn primary lg" :disabled="!readyToCreate" @click="createInstance">{{ busy === 'create' ? (form.source === 'download' ? '正在准备并复制…' : '正在复制安装…') : (form.source === 'download' && !form.version ? '请先获取并下载最新版' : '一键安装实例') }}</button><button class="btn ghost" @click="form.name='';form.runtimeExe=''">清空名称与路径</button></div>
           </div>
         </template>
 
@@ -257,26 +325,11 @@ onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); i
           </div>
         </template>
 
-        <!-- 下载 -->
-        <template v-else-if="page === 'downloads'">
-          <div class="hero"><div><h1>下载管理</h1><p class="sub">从 DSH 官方更新源检查、下载并校验版本。当前通道：{{ dash.config.channel || 'stable' }}；只展示更新源实际发布的版本。</p></div><button class="btn ghost" :disabled="checking" @click="loadReleases"><span v-if="checking" class="spin">◌</span> {{ checking ? '正在检查…' : '↻ 检查更新' }}</button></div>
-          <div v-if="feedError" class="warn">{{ feedError }}<br>请在「设置」中检查更新源与通道名。</div>
-          <div v-if="checking && !releases.length" class="panel muted"><span class="spin">◌</span> 正在读取 {{ dash.config.downloadFeed }}{{ dash.config.channel }}.yml …</div>
-          <div v-if="releases.length" class="section-title"><h2>可用版本</h2><span class="count">来自官方更新源</span></div>
-          <div v-for="r in releases" :key="r.version" class="panel backup-item"><div class="kind-ico">↓</div><div class="grow"><div class="title-line">DeepSeek Harness {{ r.version }} <span class="pill">{{ r.channel }}</span></div><div class="meta">{{ formatSize(r.size) }} · 发布 {{ r.releaseDate ? formatTime(r.releaseDate) : '—' }}<br>SHA-512 {{ r.sha512.slice(0, 32) }}…</div></div><button class="btn primary sm" :disabled="!!busy || downloads.some(t => t.version === r.version && ['queued','downloading','verifying','downloaded'].includes(t.status))" @click="downloadRelease(r)">下载安装包</button></div>
-          <div v-if="!checking && !releases.length && !feedError" class="muted" style="padding:8px 2px">点击右上角「检查更新」获取版本信息。</div>
-          <template v-if="downloads.length"><div class="section-title" style="margin-top:26px"><h2>下载任务</h2><span class="count">{{ downloads.length }} 个</span></div>
-            <div v-for="t in downloads" :key="t.id" class="panel"><div class="task"><div class="task-head"><b>DeepSeek Harness {{ t.version }} <span class="pill">{{ {queued:'排队中',downloading:'下载中',verifying:'校验中',downloaded:'已下载 · 校验通过',failed:'失败',installed:'已安装'}[t.status] || t.status }}</span></b><span class="muted">{{ formatSize(t.downloaded) }} / {{ formatSize(t.total) }} <span v-if="t.speed">· {{ formatSize(t.speed) }}/s</span></span></div><div class="bar"><i :style="{ width: (t.total ? Math.min(100, t.downloaded / t.total * 100) : 0) + '%' }"></i></div><div class="task-foot"><span v-if="t.error" style="color:#c45151">{{ t.error }}</span><span v-else class="mono">{{ t.savedPath || '等待分配文件…' }}</span><button v-if="t.status === 'downloaded'" class="btn primary sm" :disabled="!!busy" @click="installTask(t)">静默安装</button></div></div></div>
-          </template>
-          <div class="panel muted" style="margin-top:22px"><h3 style="color:#41546f">关于安装与导入</h3>下载的安装包保存在数据目录的 downloads 中，只有 SHA-512 与官方清单一致才标记为通过。静默安装适配 NSIS 的 /S /D 参数；若该安装包不支持，会自动报告失败而不会改动已安装版本。旧版本会保留在 versions 下。也可以直接在「创建实例」里指定本机已安装的 DeepSeek Harness 主程序。</div>
-        </template>
-
         <!-- 设置 -->
         <template v-else-if="page === 'settings'">
-          <div class="hero"><div><h1>设置</h1><p class="sub">管理实例数据存放位置、DSH 启动参数与版本更新源。</p></div></div>
+          <div class="hero"><div><h1>设置</h1><p class="sub">管理实例数据存放位置与 DSH 启动参数。下载版本只从 DeepSeek 官网获取最新版。</p></div></div>
           <div class="panel" style="max-width:760px"><h3>存储位置</h3><p class="muted">实例、已安装版本、备份、下载与日志都存放在这里。更改位置会迁移整个数据目录。</p><div class="field" style="margin-top:13px"><div class="inline"><input class="input mono" v-model="settings.dataRoot"><button class="btn ghost" @click="pickRoot">浏览…</button><button class="btn soft" :disabled="!!busy || settings.dataRoot === dash.config.dataRoot" @click="migrate">{{ busy === 'migrate' ? '迁移中…' : '迁移到此位置' }}</button></div><small>迁移前必须停止所有实例；新位置不能位于旧数据目录内部。启动器配置本身保留在用户本地配置目录。</small></div><div class="row"><button class="btn ghost sm" @click="openData('root')">打开数据目录</button><button class="btn ghost sm" @click="openData('launcher')">打开启动器配置目录</button></div></div>
           <div class="panel" style="max-width:760px"><h3>启动与停止</h3><div class="field" style="margin-top:13px"><label>附加启动参数（每行一个）</label><textarea class="input mono" rows="3" v-model="settings.args" placeholder="例如 --disable-gpu"></textarea><small>会传给每个实例的 DSH 程序；启动器始终自动注入独立的 DSH_HOME 与 --user-data-dir，并清理从父进程继承的管理环境变量。</small></div><div class="field" style="max-width:220px"><label>停止时等待正常退出的秒数（2–120）</label><input class="input" type="number" min="2" max="120" v-model.number="settings.stopTimeoutSeconds"></div><p class="muted">点击停止时先请求实例窗口正常关闭；超过等待时间仍未退出，只结束该实例的进程树，不会动其他实例。关闭启动器窗口也不会停止正在运行的实例。</p></div>
-          <div class="panel" style="max-width:760px"><h3>版本更新源</h3><div class="field" style="margin-top:13px"><label>更新源基础地址（HTTPS）</label><input class="input mono" v-model="settings.downloadFeed" placeholder="https://download.deepseek.com/dsh-desk/feeds/win-x64/"><small>启动器请求「基础地址/通道.yml」，读取版本、安装包地址和 SHA-512；不伪造其他历史版本。</small></div><div class="field" style="max-width:260px"><label>通道</label><input class="input" v-model="settings.channel" placeholder="stable"></div></div>
           <div class="row" style="max-width:760px"><button class="btn primary lg" :disabled="!!busy" @click="saveSettings">{{ busy === 'saveconfig' ? '保存中…' : '保存设置' }}</button><button class="btn ghost" @click="resetSettings">撤销修改</button><span class="muted mono">配置文件：{{ dash.configFile }}</span></div>
         </template>
 
@@ -285,11 +338,66 @@ onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); i
     </div>
   </main>
 
-  <!-- 实例详情 -->
-  <div v-if="detail" class="modal-mask" @click.self="detail = null"><section class="modal wide"><div class="modal-head"><div><h2>{{ detail.name }}</h2><p>{{ statusNames[detail.status] || detail.status }} · {{ detail.id }}</p></div><button class="x" @click="detail = null">×</button></div><div class="modal-body">
-    <template v-if="!editing"><dl class="kv"><dt>DSH 版本</dt><dd>{{ detail.version || '—' }}</dd><dt>运行时</dt><dd class="mono">{{ detail.runtimeExe }}</dd><dt>默认工作区</dt><dd class="mono">{{ detail.workspace }}</dd><dt>实例目录</dt><dd class="mono">{{ detail.storePath }}</dd><dt>独立 DSH_HOME</dt><dd class="mono">{{ detail.configPath }}</dd><dt>Electron 数据</dt><dd class="mono">{{ detail.dataPath }}</dd><dt>插件位置</dt><dd class="mono">{{ detail.pluginsPath }}</dd><dt>最近启动</dt><dd>{{ formatTime(detail.lastStartedAt) }}</dd><dt>最近停止</dt><dd>{{ formatTime(detail.lastStoppedAt) }}</dd></dl><div v-if="detail.lastError" class="errbox" style="margin-top:14px">{{ detail.lastError }}</div><div class="divider"></div><div class="section-title"><h2 style="font-size:14px">操作记录</h2><span class="count">最近 {{ detail.history?.length || 0 }} 条</span></div><div v-for="(h, n) in detail.history" :key="n" class="meta"><b style="color:#526782">{{ h.action }}</b> · {{ formatTime(h.at) }} · {{ h.note }}</div></template>
-    <template v-else><div class="field"><label>实例名称</label><input class="input" v-model="edit.name" maxlength="40"></div><div class="field"><label>专属工作区</label><div class="input mono" style="background:#f6f9fd">{{ detail.workspace }}</div><small>工作区固定在这个实例的文件夹里，名称之外的目录结构不会被修改。改名前需要先停止实例。</small></div></template>
-  </div><div class="modal-foot"><button class="btn ghost sm" @click="openFolder(detail.id)">打开实例目录</button><button class="btn ghost sm" @click="viewLogs(detail.id, detail.name + ' · 运行日志')">查看日志</button><span class="spacer"></span><template v-if="!editing"><button class="btn ghost" @click="beginEdit">编辑信息</button><button class="btn ghost" @click="detail = null">关闭</button></template><template v-else><button class="btn ghost" @click="editing = false">取消</button><button class="btn primary" :disabled="!!busy" @click="saveEdit">保存修改</button></template></div></section></div>
+  <!-- 实例详情：只展示一次根目录，所有位置均表示为相对于它的路径 -->
+  <div v-if="detail" class="modal-mask" @click.self="detail = null">
+    <section class="modal wide detail-modal">
+      <div class="modal-head"><div><h2>{{ detail.name }}</h2><p><span class="state-tag" :class="{ run: detail.status === 'running', err: detail.status === 'error' }">{{ statusNames[detail.status] || detail.status }}</span> <span class="detail-id">{{ detail.id }}</span></p></div><button class="x" @click="detail = null" aria-label="关闭详情">×</button></div>
+      <div class="modal-body">
+        <div class="detail-root">
+          <div class="root-art" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg></div>
+          <div class="root-info"><div class="root-label">实例文件夹 <span class="pill">{{ detail.source === 'download' ? '官网下载版' : '本机程序' }}</span></div><div class="mono root-value">{{ detail.storePath }}</div><small>程序、配置、插件与工作区都在这个文件夹里。下方只显示各自的位置，不再重复这段前缀。</small></div>
+          <button class="btn primary sm root-open" :disabled="!!busy" @click="openFolder(detail.id)">打开文件夹 ↗</button>
+        </div>
+        <div class="detail-layout">
+          <div class="location-panel">
+            <div class="detail-subhead"><b>位置一览</b><span>相对实例文件夹</span></div>
+            <div class="location-list">
+              <div class="location-row"><span class="location-dot program">▶</span><div><small>DSH 主程序</small><b class="mono" :title="detail.runtimeExe">{{ relativePath(detail.runtimeExe) }}</b></div></div>
+              <div class="location-row"><span class="location-dot workspace">◆</span><div><small>默认工作区</small><b class="mono" :title="detail.workspace">{{ relativePath(detail.workspace) }}</b></div></div>
+              <div class="location-row"><span class="location-dot home">⌂</span><div><small>独立 DSH_HOME</small><b class="mono" :title="detail.configPath">{{ relativePath(detail.configPath) }}</b></div></div>
+              <div class="location-row"><span class="location-dot data">▤</span><div><small>Electron 数据</small><b class="mono" :title="detail.dataPath">{{ relativePath(detail.dataPath) }}</b></div></div>
+              <div class="location-row"><span class="location-dot plugins">✦</span><div><small>插件位置</small><b class="mono" :title="detail.pluginsPath">{{ relativePath(detail.pluginsPath) }}</b></div></div>
+            </div>
+          </div>
+          <div class="detail-side">
+            <div class="detail-subhead"><b>实例信息</b></div>
+            <dl class="detail-facts"><dt>DSH 版本</dt><dd>{{ detail.version || '—' }}</dd><dt>最近启动</dt><dd>{{ formatTime(detail.lastStartedAt) }}</dd><dt>最近停止</dt><dd>{{ formatTime(detail.lastStoppedAt) }}</dd></dl>
+            <div class="detail-path-note"><span>ⓘ</span><p>路径使用 <b>\</b> 分隔，均相对于左侧实例文件夹。将鼠标停在路径上可查看完整位置。</p></div>
+          </div>
+        </div>
+        <div v-if="detail.lastError" class="errbox" style="margin-top:14px">{{ detail.lastError }}</div>
+        <div class="detail-history"><div class="detail-subhead"><b>操作记录</b><span>最近 {{ detail.history?.length || 0 }} 条</span></div><div v-for="(h, n) in detail.history" :key="n" class="meta"><b style="color:#526782">{{ h.action }}</b> · {{ formatTime(h.at) }} · {{ h.note }}</div></div>
+      </div>
+      <div class="modal-foot"><button class="btn ghost sm" @click="viewLogs(detail.id, detail.name + ' · 运行日志')">查看运行日志</button><span class="spacer"></span><button class="btn ghost" @click="detail = null">关闭</button></div>
+    </section>
+  </div>
+
+  <!-- 编辑：重命名、删除都收纳在这里；删除使用专门设计的回收站确认页。 -->
+  <div v-if="editOpen && editTarget" class="modal-mask" @click.self="editOpen = false">
+    <section class="modal edit-modal">
+      <div class="modal-head"><div><h2>{{ confirmDelete ? '删除实例' : '编辑实例' }}</h2><p>{{ editTarget.name }} · {{ editTarget.id }}</p></div><button class="x" @click="editOpen = false" aria-label="关闭编辑">×</button></div>
+      <div class="modal-body">
+        <template v-if="!confirmDelete">
+          <div class="field"><label>实例名称</label><input class="input" v-model="edit.name" maxlength="40" :disabled="editTarget.status === 'running' || !!busy" @keyup.enter="saveEdit"><small v-if="editTarget.status === 'running'">实例正在运行，请先停止后再重命名或删除。</small><small v-else>只修改显示名称；实例文件夹和专属工作区保持在原位置。</small></div>
+          <div class="edit-meta"><span>实例文件夹</span><b class="mono">{{ editTarget.storePath }}</b><span>DSH 版本</span><b>{{ editTarget.version || '—' }}</b></div>
+          <div class="divider"></div>
+          <div class="danger-zone"><div><h3>删除实例</h3><p>程序、配置、会话、插件和其中的工作区会一起移入 Windows 回收站，不会影响其他实例。系统允许还原，因此请仍将它当作一次重要删除来确认。</p></div><button class="btn danger" :disabled="!!busy || editTarget.status === 'running'" @click="removeFromEdit">删除…</button></div>
+        </template>
+        <div v-else class="delete-confirm">
+          <div class="delete-visual" aria-hidden="true"><span class="delete-ring"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l.9 12h9.2l.9-12M10 11v4.5M14 11v4.5"/></svg></div>
+          <div class="delete-eyebrow">请确认这一次删除</div>
+          <h3 class="delete-title">将「{{ editTarget.name }}」移入回收站？</h3>
+          <p class="delete-lead">整个实例文件夹会离开千面，不再出现在实例列表中。它不会被直接永久删除，其他实例和你的下载文件夹不会受影响。</p>
+          <div class="delete-scope"><div class="scope-head"><span>将一并移走</span><small>实例文件夹内</small></div><div class="scope-chips"><span>DSH 程序</span><span>登录与配置</span><span>会话数据</span><span>插件</span><span>工作区文件</span></div></div>
+          <div class="delete-reassure"><span class="reassure-icon">↺</span><div><b>后悔了还可以还原</b><p>确认后，整个文件夹会进入 <b>Windows 回收站</b>。只要没有清空回收站，就可以在系统回收站里将它还原。</p></div></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <template v-if="confirmDelete"><span class="delete-foot-note">移入回收站后，本列表将不再显示该实例</span><span class="spacer"></span><button class="btn ghost" :disabled="!!busy" @click="confirmDelete = false">先不删除</button><button class="btn danger-solid" :disabled="!!busy || editTarget.status === 'running'" @click="removeFromEdit">{{ busy === 'delete-' + editTarget.id ? '正在移入回收站…' : '确认移入回收站' }}</button></template>
+        <template v-else><span class="spacer"></span><button class="btn ghost" @click="editOpen = false">取消</button><button class="btn primary" :disabled="!!busy || editTarget.status === 'running' || !edit.name.trim()" @click="saveEdit">{{ busy === 'edit' ? '保存中…' : '保存名称' }}</button></template>
+      </div>
+    </section>
+  </div>
 
   <!-- 新建备份 -->
   <div v-if="backupOpen" class="modal-mask" @click.self="backupOpen = false"><section class="modal"><div class="modal-head"><div><h2>新建备份</h2><p>备份保存在数据目录，可随时导出为 ZIP。</p></div><button class="x" @click="backupOpen = false">×</button></div><div class="modal-body"><div class="field"><label>选择实例</label><select class="input" v-model="backupForm.instanceId"><option value="" disabled>请选择…</option><option v-for="i in dash.instances" :key="i.id" :value="i.id" :disabled="i.status === 'running' && backupForm.kind === 'full'">{{ i.name }} {{ i.status === 'running' ? '（运行中，不可完整备份）' : '' }}</option></select></div><div class="choice"><button v-for="k in ['full','config','plugins','workspace']" :key="k" :class="{ on: backupForm.kind === k }" @click="backupForm.kind = k"><b>{{ kindNames[k] }}</b><span>{{ {full:'配置、会话、插件、工作区全都要',config:'DSH_HOME：登录、配置、会话',plugins:'已安装节点插件包与清单',workspace:'只备份工作区项目文件'}[k] }}</span></button></div><div v-if="backupForm.kind === 'full'" class="warn">完整备份包含工作区，体积可能较大。请先停止实例以得到一致快照；运行缓存、日志与进程锁不会被打包。</div><div class="field"><label>备注（可选）</label><input class="input" v-model="backupForm.note" maxlength="120" placeholder="例如：升级前留档"></div></div><div class="modal-foot"><button class="btn ghost" @click="backupOpen = false">取消</button><button class="btn primary" :disabled="!!busy || !backupForm.instanceId" @click="createBackup">{{ busy === 'backup' ? '正在打包…' : '开始备份' }}</button></div></section></div>

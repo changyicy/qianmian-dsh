@@ -1,0 +1,81 @@
+/* 千面 DSH 3.1：下载来源、双路径创建、编辑与紧凑路径展示 */
+.create-panel{max-width:680px}.optional{font-weight:400;color:#8b9ab1;font-size:10px;margin-left:4px}
+.source-tabs{display:grid;grid-template-columns:1fr 1fr;gap:10px}.source-tabs button{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:11px 13px;border:1px solid #dce6f2;border-radius:10px;background:#f8fafd;color:#52627a;text-align:left;transition:.15s}.source-tabs button:hover{border-color:#b8d1f2}.source-tabs button.on{border-color:#6da3f7;background:#eff6ff;color:#2164d2;box-shadow:0 0 0 2px #6aa2ff1a}.source-tabs b{font-size:12.5px}.source-tabs span{font-size:10.5px;opacity:.8;line-height:1.45}
+.downloaded-pick{display:flex;align-items:center;gap:10px;margin:-4px 0 10px;padding:9px 11px;border:1px solid #ceebdf;border-radius:9px;background:#f1fbf6;font-size:11px;min-width:0;flex-wrap:wrap}.downloaded-pick .mono{color:#547365;overflow-wrap:anywhere}.ok-badge{display:inline-flex;align-items:center;color:#17835f;font-weight:650;white-space:nowrap}.hint{display:block}
+.pill.ok{background:#e5f8ef;color:#198260}.pill.err{background:#ffeded;color:#d45252}.bar i.bad{background:linear-gradient(90deg,#f28d8d,#dc5d5d)}
+.source-note{display:flex;align-items:center;gap:11px;background:#f7faff;border:1px solid #dfebfa;border-radius:11px;padding:10px 13px;margin-bottom:13px}.source-note .gh-ico{flex:none;width:33px;height:33px;border-radius:9px;display:grid;place-items:center;background:#1b2941;color:#fff;font:700 10px Consolas,monospace;letter-spacing:.3px}.source-note b{display:block;font:600 12px Consolas,monospace;color:#304863}.source-note span:last-child{display:block;font-size:10.5px;color:#7789a2;line-height:1.5;margin-top:2px}
+.release-row{align-items:flex-start}.release-row .kind-ico{width:32px;height:32px;font-size:15px;background:#eaf3ff;color:#2f78e8}.release-row .btn{flex:none;margin-top:3px}.downloaded-btn{background:#e9f8f1;color:#1b8562;opacity:1!important;box-shadow:none}.saved-path{color:#4b8c76;overflow-wrap:anywhere}
+.detail-root{background:linear-gradient(135deg,#f0f7ff,#f7fbff);border:1px solid #dceafa;border-radius:11px;padding:12px 14px;margin-bottom:16px}.root-label{font-size:12px;font-weight:650;color:#285b9c;display:flex;align-items:center;gap:5px;margin-bottom:4px}.root-value{font-size:11.5px!important;color:#203c5e;font-weight:600;overflow-wrap:anywhere}.detail-root small{display:block;font-size:10.5px;color:#7890aa;line-height:1.55;margin-top:5px}.path-list{grid-template-columns:108px 1fr;gap:8px 12px}.path-list dd.mono{font-size:11.5px;color:#1f619c;overflow-wrap:anywhere}
+.edit-meta{margin-top:5px;padding:10px 12px;background:#f7faff;border:1px solid #e4edf8;border-radius:9px;display:grid;grid-template-columns:70px minmax(0,1fr);gap:6px 8px;font-size:11px}.edit-meta span{color:#8495ab}.edit-meta b{font-weight:550;color:#3b506b;overflow-wrap:anywhere}.danger-zone{display:flex;align-items:center;gap:12px;background:#fff7f6;border:1px solid #ffdcd7;border-radius:10px;padding:11px 12px}.danger-zone>div{flex:1;min-width:0}.danger-zone h3{font-size:12px;color:#b4493f;margin:0 0 3px}.danger-zone p{font-size:10.5px;color:#9a625c;line-height:1.6;margin:0}.danger-zone .btn{flex:none;background:#fde9e7;color:#c64f46}.danger-zone .btn:hover:not(:disabled){background:#fbdcd8}
+@media(max-width:800px){.source-tabs{grid-template-columns:1fr}.release-row{flex-wrap:wrap}.danger-zone{align-items:flex-start;flex-direction:column}}
+
+/* 千面 DSH 3.2：官网直取最新版、创建页内下载、文件夹入口与回收站确认 */
+.path.path-link{display:flex;align-items:center;gap:7px;width:100%;padding:8px 9px;margin:13px 0 15px;border:1px solid #e3edfa;background:linear-gradient(100deg,#f4f9ff,#f9fbff);color:#53769e;font-family:inherit;text-align:left;cursor:pointer;transition:border-color .16s,background .16s,box-shadow .16s}
+.path.path-link:hover:not(:disabled){border-color:#9bc5fb;background:#edf6ff;color:#2268cd;box-shadow:0 2px 8px #3686f314}
+.path.path-link:focus-visible{outline:2px solid #5b9ff8;outline-offset:1px}
+.path.path-link:disabled{opacity:.55;cursor:default}
+.path-folder{font-size:14px;line-height:1;color:#4d91ee;flex:none}
+.path-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:Consolas,monospace;font-size:10.5px}
+.path-open{flex:none;font-size:10px;font-weight:650;color:#367ee5;padding-left:7px;border-left:1px solid #d7e8fc;white-space:nowrap}
+
+/* 创建：本地已下载版本是第一选择 */
+.source-tabs button b em{font-style:normal;font-size:9px;padding:1px 5px;border-radius:4px;background:#dcecff;color:#2266cc;margin-left:3px;vertical-align:1px}
+.local-field{margin-bottom:16px}.local-field label{color:#285888}
+.local-version-pick{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:46px;padding:11px 13px;border:1px solid #cfe4fb;border-radius:11px;background:linear-gradient(110deg,#f0f8ff,#f8fcff)}
+.local-version-pick .ok-badge{font-size:11px}.local-version-pick b{font-size:13px;color:#23466d}.local-version-pick select.input{width:auto;flex:1;min-width:170px;padding:6px 9px;font-size:11.5px}
+.local-meta{font-size:10.5px;color:#738da9;margin-left:auto}.local-field .hint{font-size:10.5px;line-height:1.6;color:#8395ad;margin-top:5px}
+.local-empty{display:flex;align-items:center;gap:11px;padding:11px 13px;margin-bottom:14px;border:1px dashed #d4e1f1;border-radius:11px;background:#f9fbfe}
+.local-empty-ico{width:31px;height:31px;flex:none;border-radius:9px;background:#eaf3ff;color:#3e86ed;display:grid;place-items:center;font-size:15px;font-weight:700}
+.local-empty b{display:block;font-size:12px;color:#48617f}.local-empty p{margin:3px 0 0;font-size:10.5px;line-height:1.55;color:#8596ab}
+
+/* 官网最新版下载卡片 */
+.official-card{border:1px solid #d9e7fa;border-radius:14px;background:#fff;overflow:hidden;margin:4px 0 12px;box-shadow:0 5px 18px #2b6cb70a}
+.official-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 14px;background:linear-gradient(100deg,#edf6ff,#f8fbff);border-bottom:1px solid #e2edfa}
+.official-brand{display:flex;align-items:center;gap:9px;min-width:0}.official-mark{width:32px;height:32px;flex:none;border-radius:9px;display:grid;place-items:center;background:linear-gradient(140deg,#4f9bff,#2369df);color:#fff;font:700 11px Consolas,monospace;box-shadow:0 4px 9px #2f7df636}
+.official-brand b{font-size:13px;color:#1e3d64;display:flex;align-items:center;gap:6px;flex-wrap:wrap}.official-brand small{display:block;margin-top:2px;font-size:10.5px;color:#728ca9}
+.official-tag{font-size:9px!important;font-weight:650;color:#236fd0;background:#deedff;padding:2px 6px;border-radius:4px;letter-spacing:.1px}
+.official-loading,.official-error{display:flex;align-items:center;gap:9px;padding:16px 15px;font-size:11.5px;line-height:1.65;color:#7288a3}.official-error{flex-wrap:wrap;background:#fff8f6;color:#a16059}.official-error b{width:100%;font-size:12px;color:#a54942}.official-error span{overflow-wrap:anywhere;flex:1;min-width:180px}.official-loading .spin{font-size:16px;color:#3787f2}
+.official-main{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:16px 15px 15px}
+.official-title{font-size:19px;font-weight:680;color:#1d385c;letter-spacing:-.2px;display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.official-facts{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:7px;color:#627e9f;font-size:11px}.official-facts i{width:3px;height:3px;border-radius:50%;background:#a4b9d2}
+.official-file{margin-top:7px;font-size:10.5px;color:#7d93ad}.official-file .mono{font-size:10.5px;word-break:break-all}
+.official-action{flex:none}.official-action .btn{padding:9px 14px;font-size:12px}.btn.done-btn{background:#e5f7ee;color:#18845f;box-shadow:none;opacity:1!important}
+.official-offline{margin:0 15px 11px;padding:7px 9px;border-radius:7px;background:#fff8e8;color:#977020;font-size:10.5px;line-height:1.55;overflow-wrap:anywhere}
+.official-foot{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap;padding:9px 14px;background:#f9fbfe;border-top:1px solid #edf3fa;color:#8a9bb0;font-size:10px}
+.link-btn{border:0;background:transparent;color:#2b78e2;font-size:10.5px;font-weight:600;padding:2px 0;cursor:pointer}.link-btn:hover:not(:disabled){text-decoration:underline}.link-btn:disabled{opacity:.5}
+
+/* 下载进度、暂停与删除 */
+.download-flow{margin:0 14px 13px;padding:12px 13px;border:1px solid #dce9fa;border-radius:11px;background:#f8fbff}
+.download-flow-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}.download-flow-head>div:first-child{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.download-kicker{font-size:10px;color:#3e83e2;background:#e5f1ff;border-radius:4px;padding:2px 5px;font-weight:650}.download-flow-head b{font-size:11.5px;color:#294a73;font-weight:620}
+.download-numbers{display:flex;align-items:baseline;gap:4px;font-size:10.5px;color:#8296ae;white-space:nowrap}.download-numbers b{color:#2368d1;font-size:12px}.download-speed{color:#258861;margin-left:4px;font-weight:600}
+.bar.download-bar{height:7px;background:#e2ecf9}.bar.download-bar i{background:linear-gradient(90deg,#48a0ff,#2e73e3);transition:width .3s}.bar.download-bar.paused i{background:linear-gradient(90deg,#f3bd64,#eaa23d)}.bar.download-bar.failed i{background:linear-gradient(90deg,#f4a39b,#e7786d)}
+.pill.warn{background:#fff1d8;color:#ad7518}.download-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;flex-wrap:wrap}.download-note{flex:1;min-width:180px;font-size:10.5px;line-height:1.55;color:#7188a4}.download-error{color:#be574f}
+.download-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.download-actions .btn{padding:5px 10px;font-size:11px}.delete-download-btn{color:#aa6b67;border-color:#f0d9d7;background:#fffafa}.delete-download-btn:hover:not(:disabled){background:#fff0ef;border-color:#ebbbb7}
+.download-safe{display:flex;align-items:flex-start;gap:8px;padding:2px 2px 8px;color:#7890aa}.download-safe>span{color:#5b9cf0;font-size:9px;margin-top:3px}.download-safe p{margin:0;font-size:10.5px;line-height:1.65}
+
+/* 详情：一份根路径 + 相对位置 */
+.detail-id{font:10px Consolas,monospace;color:#91a3b9;margin-left:5px;overflow-wrap:anywhere}.detail-modal .modal-head p{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.detail-modal .detail-root{display:flex;align-items:center;gap:12px;padding:14px 15px;margin-bottom:15px;border:1px solid #d6e8fb;border-radius:13px;background:linear-gradient(120deg,#eef7ff,#f8fbff 70%)}
+.root-art{width:40px;height:40px;border-radius:11px;background:#dceeff;color:#3180e6;display:grid;place-items:center;flex:none}.root-art svg{width:25px;height:25px}
+.root-info{flex:1;min-width:0}.detail-root .root-label{font-size:12px;font-weight:650;color:#265794;display:flex;align-items:center;gap:4px;margin-bottom:4px}.detail-root .root-label .pill{font-size:9px;font-weight:600;padding:2px 5px}.detail-root .root-value{font-size:11.5px!important;color:#1f3e65;font-weight:600;overflow-wrap:anywhere;line-height:1.55}.detail-root small{font-size:10.5px;color:#7690ad;line-height:1.6;margin-top:4px}
+.root-open{flex:none;padding:8px 12px;font-size:11px}.detail-layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:14px;align-items:start}
+.location-panel{border:1px solid #e2ebf6;border-radius:12px;background:#fff;overflow:hidden}.detail-subhead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;background:#f7faff;border-bottom:1px solid #eaf1f8}.detail-subhead b{font-size:11.5px;color:#46658d;font-weight:650}.detail-subhead span{font-size:9.5px;color:#8b9eb6}
+.location-list{padding:3px 11px}.location-row{display:flex;align-items:center;gap:9px;padding:8px 1px;border-bottom:1px dashed #edf2f8}.location-row:last-child{border-bottom:0}.location-dot{width:25px;height:25px;border-radius:7px;display:grid;place-items:center;font-size:10px;flex:none}.location-dot.program{background:#e6f1ff;color:#2d79de}.location-dot.workspace{background:#e6f8ef;color:#1d9569}.location-dot.home{background:#f0edff;color:#7460d0}.location-dot.data{background:#fff3dc;color:#bb8426}.location-dot.plugins{background:#e8f7fa;color:#278da3}
+.location-row>div{min-width:0}.location-row small{display:block;font-size:10px;color:#8597ad;margin-bottom:2px}.location-row b.mono{display:block;font-size:11px;font-weight:550;color:#2b5b93;overflow-wrap:anywhere;line-height:1.45}
+.detail-side{border:1px solid #e2ebf6;border-radius:12px;overflow:hidden;background:#fff}.detail-facts{display:grid;grid-template-columns:62px minmax(0,1fr);gap:7px 8px;margin:0;padding:11px 12px;font-size:11px}.detail-facts dt{color:#8496ac}.detail-facts dd{margin:0;color:#344e70;font-weight:550;overflow-wrap:anywhere}
+.detail-path-note{display:flex;gap:7px;margin:0 10px 10px;padding:8px 9px;background:#f1f7ff;border-radius:8px;color:#6d89aa}.detail-path-note>span{font-size:11px;flex:none;margin-top:1px}.detail-path-note p{margin:0;font-size:10px;line-height:1.65}.detail-path-note b{font-family:Consolas,monospace;color:#3e6fa9}
+.detail-history{margin-top:15px}.detail-history .detail-subhead{border-radius:9px 9px 0 0;border:1px solid #e2ebf6;border-bottom:0;padding:8px 12px}.detail-history .meta{padding:5px 12px 0}
+
+/* 编辑里的删除：定制确认页，不再是系统原生确认框 */
+.edit-modal{width:min(600px,100%)}.delete-confirm{padding:4px 6px 2px;text-align:center}
+.delete-visual{position:relative;width:64px;height:64px;margin:3px auto 10px;border-radius:50%;display:grid;place-items:center;color:#c5635b;background:linear-gradient(145deg,#fff3f1,#ffe8e5);box-shadow:0 5px 18px #df79672a}.delete-visual svg{width:30px;height:30px}.delete-ring{position:absolute;inset:-5px;border:1px solid #f6d6d1;border-radius:50%}
+.delete-eyebrow{display:inline-block;font-size:9.5px;font-weight:650;letter-spacing:1px;color:#ba6d64;background:#fff1ee;padding:3px 9px;border-radius:20px;margin-bottom:8px}
+.delete-title{margin:0 0 8px;font-size:18px;line-height:1.45;color:#283d59;font-weight:680;overflow-wrap:anywhere}.delete-lead{max-width:440px;margin:0 auto 15px;font-size:11.5px;line-height:1.75;color:#6b7e96}
+.delete-scope{max-width:464px;margin:0 auto 11px;padding:11px 13px;border:1px solid #e4ebf5;border-radius:11px;background:#f9fbfe;text-align:left}.scope-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}.scope-head span{font-size:11px;font-weight:650;color:#506a89}.scope-head small{font-size:9.5px;color:#91a1b5}
+.scope-chips{display:flex;flex-wrap:wrap;gap:6px}.scope-chips span{font-size:10.5px;color:#596f89;background:#fff;border:1px solid #dfe8f2;border-radius:6px;padding:4px 8px}
+.delete-reassure{display:flex;align-items:flex-start;gap:10px;max-width:464px;margin:0 auto;padding:11px 13px;border:1px solid #cfe9df;border-radius:11px;background:linear-gradient(110deg,#f1fbf6,#f8fdfb);text-align:left}.reassure-icon{flex:none;width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:#dff5ea;color:#17825e;font-size:18px;line-height:1;font-weight:600}
+.delete-reassure b{display:block;font-size:11.5px;color:#246c55;margin-bottom:2px}.delete-reassure p{margin:0;font-size:10.5px;line-height:1.65;color:#5f8778}.delete-reassure p b{display:inline;font-size:inherit;margin:0;color:#2e745d}
+.btn.danger-solid{background:linear-gradient(135deg,#e78276,#d65e55);color:#fff;box-shadow:0 5px 13px #d45f5230;border:1px solid transparent}.btn.danger-solid:hover:not(:disabled){box-shadow:0 7px 16px #d45f5240;background:linear-gradient(135deg,#e1776b,#cc554c)}.btn.danger-solid:disabled{opacity:.58;box-shadow:none}
+.delete-foot-note{font-size:10px;color:#8b9cb0;line-height:1.45;padding-right:8px}
+@media(max-width:800px){.official-main{align-items:flex-start;flex-direction:column}.official-action{width:100%}.official-action .btn{width:100%}.download-flow-head{align-items:flex-start;flex-direction:column}.detail-layout{grid-template-columns:1fr}.detail-root{align-items:flex-start;flex-wrap:wrap}.root-open{width:100%}.delete-foot-note{display:none}.path-open{padding-left:5px}}

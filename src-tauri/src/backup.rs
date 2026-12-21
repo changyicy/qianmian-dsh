@@ -747,7 +747,12 @@ mod restore_tests {
 
     fn fixture_state(root: &Path) -> AppState {
         let cfg = Config { data_root: root.to_string_lossy().to_string(), ..Config::default() };
-        AppState(Arc::new(Inner { config: Mutex::new(cfg), ops: Mutex::new(HashSet::new()), tasks: Mutex::new(HashMap::new()) }))
+        AppState(Arc::new(Inner {
+            config: Mutex::new(cfg),
+            ops: Mutex::new(HashSet::new()),
+            tasks: Mutex::new(HashMap::new()),
+            controls: Mutex::new(HashMap::new()),
+        }))
     }
 
     fn fixture_zip(path: &Path, kind: &str, keep_workspace: bool, workspace: &Path, files: &[(&str, &[u8])]) {
@@ -789,7 +794,7 @@ mod restore_tests {
         reporter.scoped(55.0, 97.0).phase(50.0, "正在恢复为新实例", "写回一半");
         reporter.phase(94.0, "正在恢复为新实例", "登记工作区");
         reporter.phase(100.0, "正在恢复为新实例", "恢复完成");
-        let mut guard = events.lock().unwrap();
+        let guard = events.lock().unwrap();
         let percents: Vec<_> = guard.iter().map(|event| event.percent.unwrap()).collect();
         // 2% of the 0–18 extract scope still rounds down to 0% overall; it must not move backwards or jump ahead.
         assert_eq!(percents, vec![0, 0, 18, 18, 55, 76, 94, 100]);
