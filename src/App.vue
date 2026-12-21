@@ -254,7 +254,7 @@ onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); i
     <div class="side-foot"><b>一机千面，互不打扰</b><p>每个实例都有自己的配置、会话与工作区。</p></div>
   </aside>
   <main class="main">
-    <header class="top"><div class="crumb">工作台 <span>／</span> <b>{{ nav.find(n => n.id === page)?.label }}</b></div><div class="top-right"><span class="online-pill"><i class="dot"></i>启动器在线</span><span>v{{ dash.appVersion || '1.0.1' }}</span></div></header>
+    <header class="top"><div class="crumb">工作台 <span>／</span> <b>{{ nav.find(n => n.id === page)?.label }}</b></div><div class="top-right"><span class="online-pill"><i class="dot"></i>启动器在线</span><span>v{{ dash.appVersion || '1.0.2' }}</span></div></header>
     <div class="scroll">
       <transition name="fade" mode="out-in"><div :key="page" class="page">
 
@@ -293,7 +293,7 @@ onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); i
             <div class="field"><label>安装来源</label>
               <div class="source-tabs">
                 <button type="button" :class="{ on: form.source === 'download' }" @click="form.source = 'download'"><b>① 已下载版本 <em>优先</em></b><span>使用千面下载文件夹中的版本</span></button>
-                <button type="button" :class="{ on: form.source === 'local' }" @click="form.source = 'local'"><b>② 选择程序</b><span>使用本机已有的 DSH 程序</span></button>
+                <button type="button" :class="{ on: form.source === 'local' }" @click="form.source = 'local'"><b>② 选择程序</b><span>选择 DSH 程序或千面实例</span></button>
               </div>
             </div>
             <template v-if="form.source === 'download'">
@@ -320,7 +320,7 @@ onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); i
               <div class="download-safe"><span>◆</span><p>安装包保存在千面下载文件夹，校验通过后才可用于安装。</p></div>
             </template>
             <template v-else>
-              <div class="field"><label>DSH 主程序</label><div class="inline"><input class="input" v-model="form.runtimeExe" placeholder="选择 DSH 安装目录中的主程序（.exe）"><button class="btn ghost" @click="pickRuntime">选择程序…</button></div><small>复制完整安装目录，并建立独立的配置、插件与 workspace；不改动源程序。</small></div>
+              <div class="field"><label>DSH 主程序</label><div class="inline"><input class="input" v-model="form.runtimeExe" placeholder="选择 DSH 安装目录中的主程序（.exe）"><button class="btn ghost" @click="pickRuntime">选择程序…</button></div><small>复制程序目录。选择千面实例时，自动继承插件、配置与账号环境；会话和工作区独立。</small></div>
             </template>
             <div class="warn">每个实例独立保存程序、配置、会话、插件与工作区；删除时仅移入 Windows 回收站。</div>
             <div class="row"><button class="btn primary lg" :disabled="!readyToCreate" @click="createInstance">{{ form.source === 'download' && !form.version ? '请先下载最新版' : '安装实例' }}</button><button class="btn ghost" @click="form.name='';form.runtimeExe=''">清空</button></div>

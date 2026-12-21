@@ -274,6 +274,9 @@ pub fn create_instance(app: &AppHandle, state: &AppState, _input: CreateInput, p
         if !p.is_file() { return Err(format!("找不到运行时程序：{}", p.display())); }
         p
     };
+    // A selected Qianmian instance is more than its executable: its private plugin profile
+    // travels with it. Plain DSH installs (including copies of an executable) stay generic.
+    let plugin_source = if from_downloads { None } else { crate::plugin_migration::detect_qianmian_plugin_source(&runtime) };
     let source_dir = fs::canonicalize(runtime.parent().ok_or("运行时路径无效。")?).map_err(|e| format!("找不到安装目录：{e}"))?;
     let relative_exe = runtime.file_name().ok_or("运行时路径无效。")?;
     let store = store_dir(&cfg, &id);
@@ -281,6 +284,7 @@ pub fn create_instance(app: &AppHandle, state: &AppState, _input: CreateInput, p
     progress.working("正在复制 DSH 程序与资源…", "正在写入实例自己的文件夹，完成后会自动继续。");
     copy_runtime_install(&source_dir, &store, progress)?;
     progress.phase(90.0, "正在初始化实例…", "正在建立独立的工作区、插件目录与实例记录…");
+    let mut inherited_plugins = None;
     let result = (|| -> Result<Instance, String> {
         let runtime = store.join(relative_exe);
         if !runtime.is_file() { return Err("复制运行时后未找到实例自己的程序文件。".into()); }
@@ -289,12 +293,23 @@ pub fn create_instance(app: &AppHandle, state: &AppState, _input: CreateInput, p
             fs::create_dir_all(store.join(d)).map_err(|e| format!("创建实例目录失败：{e}"))?;
         }
         ensure_plugin_link(&store)?;
+        if let Some(source) = &plugin_source {
+            let migrated = crate::plugin_migration::migrate_plugin_environment(source, &store, progress)?;
+            inherited_plugins = Some(migrated);
+        }
         prepare_workspace(&workspace)?;
         ensure_workspace_registry(&store.join("config"), &workspace)?;
         let mut instance = Instance {
             id: id.clone(), name, folder: format!("versions\\{id}"), version: input.version.trim().to_string(), source: if from_downloads { "download".into() } else { "local".into() }, runtime_exe: runtime.to_string_lossy().to_string(), workspace: workspace.to_string_lossy().to_string(), created_at: now_iso(), ..Default::default()
         };
-        instance.history.push(HistoryEntry { action: "创建实例".into(), version: instance.version.clone(), at: now_iso(), note: if from_downloads { "从千面下载文件夹的已校验离线包完整安装，程序、插件、配置与工作区相互独立".into() } else { "从本机完整安装目录复制，插件、配置与工作区相互独立".into() } });
+        let note = if from_downloads {
+            "从千面下载文件夹的已校验离线包完整安装，程序、插件、配置与工作区相互独立".to_string()
+        } else if let Some(migrated) = &inherited_plugins {
+            format!("从本机千面实例继承程序、{} 个插件依赖、插件设置与账号环境；会话和工作区保持独立", migrated.packages)
+        } else {
+            "从本机完整安装目录复制，插件、配置与工作区相互独立".into()
+        };
+        instance.history.push(HistoryEntry { action: "创建实例".into(), version: instance.version.clone(), at: now_iso(), note });
         refresh(&mut instance, &cfg);
         save_raw(&cfg, &instance)?;
         Ok(instance)
@@ -303,7 +318,11 @@ pub fn create_instance(app: &AppHandle, state: &AppState, _input: CreateInput, p
     let mut instance = result?;
     refresh(&mut instance, &cfg);
     let _ = app.emit("instances-changed", ());
-    progress.phase(100.0, "实例已创建", "程序、配置与工作区已写入独立文件夹。");
+    if let Some(migrated) = &inherited_plugins {
+        progress.phase(100.0, "实例已创建", format!("程序、{} 个插件依赖及私有配置已写入独立文件夹。", migrated.packages));
+    } else {
+        progress.phase(100.0, "实例已创建", "程序、配置与工作区已写入独立文件夹。");
+    }
     Ok(instance)
 }
 

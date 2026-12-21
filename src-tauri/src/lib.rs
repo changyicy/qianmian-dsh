@@ -2,6 +2,7 @@ mod backup;
 mod download;
 mod instance;
 mod models;
+mod plugin_migration;
 mod progress;
 mod recycle;
 mod state;
