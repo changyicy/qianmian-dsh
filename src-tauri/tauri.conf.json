@@ -1,0 +1,48 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "千面 DSH",
+  "version": "3.0.0",
+  "identifier": "com.qianmian.dsh",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "千面 DSH",
+        "width": 960,
+        "height": 580,
+        "minWidth": 820,
+        "minHeight": 520,
+        "resizable": true,
+        "center": true,
+        "visible": true,
+        "backgroundColor": "#f4f7fb"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: http://asset.localhost; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "languages": ["SimpChinese"],
+        "installerIcon": "icons/icon.ico"
+      }
+    },
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "copyright": "Copyright © 2026 changyicy",
+    "shortDescription": "千面 DSH 多实例启动器",
+    "longDescription": "统一创建、下载、启动、备份与迁移相互独立的 DSH 实例。"
+  }
+}

@@ -1,0 +1,182 @@
+mod backup;
+mod download;
+mod instance;
+mod models;
+mod state;
+mod util;
+
+use models::{ActionResult, BackupMeta, Config, Dashboard, DownloadTask, Instance, ReleaseInfo};
+use state::{config_file, data_root, ensure_layout, AppState};
+use std::fs;
+use std::path::{Path, PathBuf};
+use tauri::{Manager, WindowEvent};
+
+type R<T> = Result<T, String>;
+
+#[tauri::command]
+fn get_dashboard(state: tauri::State<'_, AppState>) -> Dashboard {
+    let cfg = state.config();
+    let instances = instance::list_instances(&cfg);
+    Dashboard { app_version: env!("CARGO_PKG_VERSION").into(), running_count: instances.iter().filter(|i| i.status == "running").count(), config: cfg, instances, config_file: config_file().to_string_lossy().to_string() }
+}
+
+#[tauri::command]
+fn get_instance(state: tauri::State<'_, AppState>, id: String) -> R<Instance> { instance::get_instance(&state.config(), &id) }
+
+#[tauri::command]
+fn create_instance(app: tauri::AppHandle, state: tauri::State<'_, AppState>, input: instance::CreateInput) -> R<Instance> { instance::create_instance(&app, &state, input) }
+
+#[tauri::command]
+fn update_instance(state: tauri::State<'_, AppState>, id: String, name: String, workspace: String) -> R<Instance> { instance::update_instance(&state, &id, name, workspace) }
+
+#[tauri::command]
+fn start_instance(state: tauri::State<'_, AppState>, id: String) -> R<Instance> { instance::start_instance(&state, &id) }
+
+#[tauri::command]
+fn stop_instance(state: tauri::State<'_, AppState>, id: String) -> R<Instance> { instance::stop_instance(&state, &id) }
+
+#[tauri::command]
+fn delete_instance(state: tauri::State<'_, AppState>, id: String) -> R<ActionResult> { instance::delete_instance(&state, &id) }
+
+#[tauri::command]
+fn duplicate_instance(state: tauri::State<'_, AppState>, id: String) -> R<Instance> { instance::duplicate_instance(&state, &id) }
+
+#[tauri::command]
+fn pick_folder(title: String) -> R<Option<String>> {
+    let dialog = rfd::FileDialog::new().set_title(&title);
+    Ok(dialog.pick_folder().map(|p| util::normalize_path(&p)))
+}
+
+#[tauri::command]
+fn pick_file(title: String, filters: Vec<Vec<String>>) -> R<Option<String>> {
+    let mut dialog = rfd::FileDialog::new().set_title(&title);
+    // The renderer sends friendly filter groups; the backend only accepts an extension whitelist.
+    let mut exts: Vec<String> = Vec::new();
+    for group in filters { for ext in group { if ext.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && ext.len() <= 12 { exts.push(ext); } } }
+    let refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+    if !refs.is_empty() { dialog = dialog.add_filter("支持的文件", &refs); }
+    Ok(dialog.pick_file().map(|p| util::normalize_path(&p)))
+}
+
+#[tauri::command]
+fn set_config(state: tauri::State<'_, AppState>, next: Config) -> R<Config> {
+    let _guard = state.try_lock("global", "设置")?;
+    let mut cfg = next;
+    cfg.data_root = util::normalize_path(Path::new(cfg.data_root.trim()));
+    if !Path::new(&cfg.data_root).is_absolute() { return Err("存储位置必须是绝对路径。".into()); }
+    let feed = cfg.download_feed.trim().trim_end_matches('/').to_string();
+    if !feed.starts_with("https://") { return Err("更新源必须使用 HTTPS。".into()); }
+    cfg.download_feed = format!("{feed}/");
+    cfg.channel = cfg.channel.trim().to_string();
+    if cfg.channel.is_empty() || !cfg.channel.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { return Err("通道名只能包含字母、数字、连字符和下划线。".into()); }
+    if cfg.stop_timeout_seconds < 2 || cfg.stop_timeout_seconds > 120 { return Err("停止等待时间必须在 2–120 秒之间。".into()); }
+    if cfg.launch_args.len() > 32 || cfg.launch_args.iter().any(|a| a.len() > 1000 || a.contains('\0')) { return Err("启动参数数量或长度超出限制。".into()); }
+    // Changing storage location is a migration, not a config write. This command only persists non-path settings.
+    let old = state.config();
+    if !util::same_path(Path::new(&old.data_root), Path::new(&cfg.data_root)) { return Err("请使用「迁移存储位置」来更改数据目录。".into()); }
+    state.update_config(cfg.clone())?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn migrate_storage(state: tauri::State<'_, AppState>, new_root: String) -> R<String> { instance::migrate_storage(&state, new_root) }
+
+#[tauri::command]
+fn check_releases(state: tauri::State<'_, AppState>) -> R<Vec<ReleaseInfo>> { download::check_releases(&state) }
+
+#[tauri::command]
+fn list_downloads(state: tauri::State<'_, AppState>) -> Vec<DownloadTask> { download::list_downloads(&state) }
+
+#[tauri::command]
+fn start_download(state: tauri::State<'_, AppState>, release: ReleaseInfo) -> R<DownloadTask> { download::start_download(&state, release) }
+
+#[tauri::command]
+fn install_downloaded(state: tauri::State<'_, AppState>, task_id: String) -> R<String> { download::install_downloaded(&state, &task_id) }
+
+#[tauri::command]
+fn create_backup(state: tauri::State<'_, AppState>, instance_id: String, kind: String, note: Option<String>) -> R<BackupMeta> { backup::create_backup(&state, &instance_id, &kind, note.as_deref().unwrap_or("")) }
+
+#[tauri::command]
+fn list_backups(state: tauri::State<'_, AppState>) -> Vec<BackupMeta> { backup::list_backups(&state) }
+
+#[tauri::command]
+fn restore_backup(state: tauri::State<'_, AppState>, backup_id: String, new_instance: bool) -> R<ActionResult> { backup::restore_backup(&state, &backup_id, new_instance) }
+
+#[tauri::command]
+fn delete_backup(state: tauri::State<'_, AppState>, backup_id: String) -> R<()> { backup::delete_backup(&state, &backup_id) }
+
+#[tauri::command]
+fn export_backup(state: tauri::State<'_, AppState>, backup_id: String) -> R<Option<String>> {
+    if backup_id.is_empty() || backup_id.contains(['/', '\\', '.']) { return Err("备份标识无效。".into()); }
+    let src = data_root(&state.config()).join("backups").join(format!("{backup_id}.zip"));
+    if !src.is_file() { return Err("备份文件不存在。".into()); }
+    let Some(dst) = rfd::FileDialog::new().set_title("导出备份包").add_filter("千面 DSH 备份", &["zip"]).set_file_name(format!("{backup_id}.zip")).save_file() else { return Ok(None); };
+    let dst = if dst.extension().is_none() { dst.with_extension("zip") } else { dst };
+    fs::copy(&src, &dst).map_err(|e| format!("导出失败：{e}"))?;
+    Ok(Some(util::normalize_path(&dst)))
+}
+
+#[tauri::command]
+fn import_backup(state: tauri::State<'_, AppState>) -> R<Option<BackupMeta>> {
+    let Some(src) = rfd::FileDialog::new().set_title("导入备份包").add_filter("千面 DSH 备份", &["zip"]).pick_file() else { return Ok(None); };
+    backup::import_backup(&state, &src).map(Some)
+}
+
+#[tauri::command]
+fn read_logs(state: tauri::State<'_, AppState>, instance_id: String, lines: Option<usize>) -> R<String> {
+    let cfg = state.config();
+    let path = if instance_id == "launcher" { return read_log_tail(&data_root(&cfg).join("logs"), lines.unwrap_or(200).min(2000)); } else {
+        let item = instance::get_instance(&cfg, &instance_id)?;
+        PathBuf::from(item.logs_path).join("runtime.log")
+    };
+    read_log_tail(&path, lines.unwrap_or(240).min(2000))
+}
+
+fn read_log_tail(path: &Path, max_lines: usize) -> R<String> {
+    if !path.is_file() {
+        // Launcher logs are daily-rotated; choose newest file in the directory.
+        if path.is_dir() {
+            if let Some(latest) = fs::read_dir(path).ok().and_then(|it| it.flatten().filter(|e| e.path().is_file()).max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())) {
+                return read_log_tail(&latest.path(), max_lines);
+            }
+        }
+        return Ok(String::new());
+    }
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.len() > 32 * 1024 * 1024 { return Err("日志文件超过 32 MB，请直接在文件管理器中打开查看。".into()); }
+    let text = fs::read_to_string(path).map_err(|e| format!("读取日志失败：{e}"))?;
+    let mut tail: Vec<&str> = text.lines().rev().take(max_lines).collect();
+    tail.reverse();
+    Ok(tail.join("\n"))
+}
+
+#[tauri::command]
+fn open_instance_folder(state: tauri::State<'_, AppState>, instance_id: String) -> R<()> {
+    let cfg = state.config();
+    let path = if instance_id == "root" { data_root(&cfg) } else if instance_id == "launcher" { config_file().parent().unwrap_or(Path::new(".")).to_path_buf() } else { PathBuf::from(instance::get_instance(&cfg, &instance_id)?.store_path) };
+    fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    std::process::Command::new("explorer.exe").arg(&path).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn run() {
+    let state = AppState::load().expect("无法加载千面 DSH 启动器配置");
+    tauri::Builder::default()
+        .manage(state)
+        .setup(|app| {
+            let state = app.state::<AppState>();
+            let _ = ensure_layout(&state.config());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { .. } = event {
+                // Explicit exit is allowed; instances run independently and are never implicitly killed on window close.
+                let _ = window.app_handle();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_dashboard, get_instance, create_instance, update_instance, start_instance, stop_instance, delete_instance, duplicate_instance, pick_folder, pick_file, set_config, migrate_storage, check_releases, list_downloads, start_download, install_downloaded, create_backup, list_backups, restore_backup, delete_backup, export_backup, import_backup, read_logs, open_instance_folder
+        ])
+        .run(tauri::generate_context!())
+        .expect("启动千面 DSH 失败");
+}
