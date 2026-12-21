@@ -1,4 +1,5 @@
 use crate::models::{ActionResult, HistoryEntry, Instance};
+use crate::progress::ProgressReporter;
 use crate::state::{data_root, ensure_layout, AppState};
 use crate::util::*;
 use serde_json::{json, Value};
@@ -222,13 +223,13 @@ pub(crate) fn ensure_plugin_link(store: &Path) -> Result<(), String> {
 }
 
 /// Copy a complete installed runtime into an instance's own directory. No executable, library or resource is shared with another instance.
-fn copy_runtime_install(source_dir: &Path, store: &Path) -> Result<(), String> {
+fn copy_runtime_install(source_dir: &Path, store: &Path, progress: &ProgressReporter) -> Result<(), String> {
     if source_dir.join("instance.json").is_file() {
         return Err("不能把另一个实例的目录直接当作安装源；请选择未改造的 DSH 安装目录。".into());
     }
     let source = fs::canonicalize(source_dir).map_err(|e| format!("找不到安装目录：{e}"))?;
     let src = source.clone();
-    copy_tree(&source, store, &move |p| {
+    let filter = move |p: &Path| {
         let Ok(rel) = p.strip_prefix(&src) else { return false; };
         let mut parts = rel.components();
         let top = parts.next().and_then(|c| c.as_os_str().to_str()).unwrap_or("").to_lowercase();
@@ -239,13 +240,27 @@ fn copy_runtime_install(source_dir: &Path, store: &Path) -> Result<(), String> {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
         // Leftovers from Electron's update cleanup are not part of the runtime.
         !name.starts_with("app.asar.purge-")
-    })
+    };
+    let title = "正在复制 DSH 运行时…";
+    let mut copied = 0u64;
+    let mut on_file = |path: &Path| {
+        copied = copied.saturating_add(1);
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("文件");
+        progress.tick(title, &format!("已复制 {copied} 个文件 · 正在处理 {name}"));
+    };
+    copy_tree_observed(&source, store, &filter, &mut on_file)
 }
 
-pub fn create_instance(app: &AppHandle, state: &AppState, _input: CreateInput) -> Result<Instance, String> {
+pub fn create_instance(app: &AppHandle, state: &AppState, _input: CreateInput, progress: &ProgressReporter) -> Result<Instance, String> {
     let input = _input;
     let cfg = state.config();
     ensure_layout(&cfg)?;
+    let preparing = if input.source.trim() == "download" {
+        "正在校验并准备已下载的 DSH，请稍候…"
+    } else {
+        "正在检查本机 DSH 安装目录，请稍候…"
+    };
+    progress.working("正在安装实例…", preparing);
     let id = new_id();
     // A name is optional for a new instance. The generated fallback is a real, unique name, never the old example label.
     let name = if input.name.trim().is_empty() { format!("实例 {}", &id[..8]) } else { validate_instance_name(&input.name)? };
@@ -263,7 +278,9 @@ pub fn create_instance(app: &AppHandle, state: &AppState, _input: CreateInput) -
     let relative_exe = runtime.file_name().ok_or("运行时路径无效。")?;
     let store = store_dir(&cfg, &id);
     // Each instance is self-contained below the launcher root's versions directory.
-    copy_runtime_install(&source_dir, &store)?;
+    progress.working("正在复制 DSH 程序与资源…", "正在写入实例自己的文件夹，完成后会自动继续。");
+    copy_runtime_install(&source_dir, &store, progress)?;
+    progress.phase(90.0, "正在初始化实例…", "正在建立独立的工作区、插件目录与实例记录…");
     let result = (|| -> Result<Instance, String> {
         let runtime = store.join(relative_exe);
         if !runtime.is_file() { return Err("复制运行时后未找到实例自己的程序文件。".into()); }
@@ -286,6 +303,7 @@ pub fn create_instance(app: &AppHandle, state: &AppState, _input: CreateInput) -
     let mut instance = result?;
     refresh(&mut instance, &cfg);
     let _ = app.emit("instances-changed", ());
+    progress.phase(100.0, "实例已创建", "程序、配置与工作区已写入独立文件夹。");
     Ok(instance)
 }
 
@@ -363,12 +381,13 @@ pub fn load_launch_args(cfg: &crate::models::Config, runtime: &str, workspace: &
     (cmd, args)
 }
 
-pub fn start_instance(state: &AppState, id: &str) -> Result<Instance, String> {
+pub fn start_instance(state: &AppState, id: &str, progress: &ProgressReporter) -> Result<Instance, String> {
     let cfg = state.config();
     let _guard = state.try_lock(id, "该实例")?;
     let mut instance = load_raw(&cfg, id)?;
     refresh(&mut instance, &cfg);
     if instance.status == "running" { return Err("该实例已经在运行。".into()); }
+    progress.working("正在启动实例…", format!("正在准备「{}」的运行环境…", instance.name));
     let runtime = PathBuf::from(&instance.runtime_exe);
     if !runtime.is_file() { return Err(format!("运行时不存在：{}。请重新安装或修复该实例。", runtime.display())); }
     let workspace = PathBuf::from(&instance.workspace);
@@ -385,6 +404,7 @@ pub fn start_instance(state: &AppState, id: &str) -> Result<Instance, String> {
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::from(log)).stderr(std::process::Stdio::from(err_log));
     let mut child = cmd.spawn().map_err(|e| format!("启动失败：{e}"))?;
     let pid = child.id();
+    progress.phase(85.0, "正在启动实例…", format!("DSH 进程已创建（PID {pid}），正在登记运行状态…"));
     use std::io::Write;
     if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&log_path) { let _ = writeln!(f, "\n[launcher] started pid {pid} at {} with {:?}", now_iso(), cmd_and_args.1); }
     instance.pid = Some(pid);
@@ -415,18 +435,22 @@ pub fn start_instance(state: &AppState, id: &str) -> Result<Instance, String> {
         }
     });
     refresh(&mut instance, &cfg);
+    progress.phase(100.0, "实例已启动", format!("「{}」正在运行。", instance.name));
     Ok(instance)
 }
 
-pub fn stop_instance(state: &AppState, id: &str) -> Result<Instance, String> {
+pub fn stop_instance(state: &AppState, id: &str, progress: &ProgressReporter) -> Result<Instance, String> {
     let cfg = state.config();
     let _guard = state.try_lock(id, "该实例")?;
     let mut instance = load_raw(&cfg, id)?;
     refresh(&mut instance, &cfg);
+    let title = "正在停止实例…";
+    progress.working(title, format!("正在请求「{}」安全退出…", instance.name));
     let Some(pid) = instance.pid else {
         instance.pid = None;
         save_raw(&cfg, &instance)?;
         let mut x = instance.clone(); refresh(&mut x, &cfg);
+        progress.phase(100.0, "实例已停止", format!("「{}」当前没有运行中的进程。", x.name));
         return Ok(x);
     };
     tail_log(&store_dir(&cfg, id).join("logs"), "runtime", &format!("requesting graceful close for pid {pid}"));
@@ -435,9 +459,11 @@ pub fn stop_instance(state: &AppState, id: &str) -> Result<Instance, String> {
     let mut gentle = true;
     while Instant::now() < deadline {
         if !process_alive(pid) { break; }
+        progress.tick(title, &format!("正在等待实例保存数据并退出，最长再等 {} 秒…", cfg.stop_timeout_seconds));
         thread::sleep(Duration::from_millis(200));
     }
     if process_alive(pid) {
+        progress.working(title, "实例未在等待时间内退出，正在结束它的进程树…");
         // Some Electron apps ignore WM_CLOSE while hidden to tray. Only the confirmed instance PID tree is ended.
         let _ = Command::new("taskkill.exe").args(["/PID", &pid.to_string(), "/T", "/F"]).creation_flags(0x08000000).output();
         gentle = false;
@@ -451,20 +477,23 @@ pub fn stop_instance(state: &AppState, id: &str) -> Result<Instance, String> {
     instance.status = "stopped".into();
     save_raw(&cfg, &instance)?;
     let mut x = instance; refresh(&mut x, &cfg);
+    progress.phase(100.0, "实例已停止", format!("「{}」已安全退出。", x.name));
     Ok(x)
 }
 
-pub fn delete_instance(state: &AppState, id: &str) -> Result<ActionResult, String> {
+pub fn delete_instance(state: &AppState, id: &str, progress: &ProgressReporter) -> Result<ActionResult, String> {
     let cfg = state.config();
     let _guard = state.try_lock(id, "该实例")?;
     let instance = get_instance(&cfg, id)?;
     if instance.status == "running" { return Err("请先停止该实例，再删除。".into()); }
     let store = store_dir(&cfg, id);
+    progress.working("正在移入回收站…", format!("正在移动「{}」的实例文件夹，文件较多时请稍候…", instance.name));
     crate::recycle::move_to_recycle_bin(&store)?;
+    progress.phase(100.0, "已移入回收站", format!("「{}」已离开实例列表，可在 Windows 回收站中还原。", instance.name));
     Ok(ActionResult { message: format!("已将实例「{}」移入 Windows 回收站，可在回收站中还原。", instance.name), instance: None, backup: None })
 }
 
-pub fn duplicate_instance(state: &AppState, id: &str) -> Result<Instance, String> {
+pub fn duplicate_instance(state: &AppState, id: &str, progress: &ProgressReporter) -> Result<Instance, String> {
     let cfg = state.config();
     let _guard = state.try_lock(id, "该实例")?;
     let source = get_instance(&cfg, id)?;
@@ -479,19 +508,29 @@ pub fn duplicate_instance(state: &AppState, id: &str) -> Result<Instance, String
     let new_id_value = new_id();
     let target = store_dir(&cfg, &new_id_value);
     let new_ws = target.join("workspace");
+    let copy_title = "正在复制实例…";
+    progress.working(copy_title, format!("正在复制「{}」的程序、配置与插件…", source.name));
     let result = (|| -> Result<Instance, String> {
         let src_store = store_dir(&cfg, &source.id);
         let canonical_src = fs::canonicalize(&src_store).map_err(|e| format!("找不到源实例目录：{e}"))?;
         let filter_src = canonical_src.clone();
         // A copy is a new complete installation: binaries/resources are copied, not linked to the source.
-        copy_tree(&canonical_src, &target, &move |p| {
+        let filter = move |p: &Path| {
             let Ok(rel) = p.strip_prefix(&filter_src) else { return false; };
             let first = rel.components().next().and_then(|c| c.as_os_str().to_str()).unwrap_or("").to_lowercase();
             if ["logs", "workspace", "instance.json"].contains(&first.as_str()) { return false; }
             let rel_norm = rel.to_string_lossy().replace('/', "\\").to_lowercase();
             if rel_norm == "config\\profiles\\desktop\\node_modules" || rel_norm.starts_with("config\\profiles\\desktop\\node_modules\\") { return false; }
             true
-        })?;
+        };
+        let mut copied = 0u64;
+        let mut on_file = |path: &Path| {
+            copied = copied.saturating_add(1);
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("文件");
+            progress.tick(copy_title, &format!("已复制 {copied} 个文件 · 正在处理 {name}"));
+        };
+        copy_tree_observed(&canonical_src, &target, &filter, &mut on_file)?;
+        progress.phase(88.0, "正在整理副本…", "程序与资源已复制，正在调整副本的工作区记录与目录映射…");
         for d in ["logs", "config", "electron", "plugins", "workspace"] {
             fs::create_dir_all(target.join(d)).map_err(|e| format!("创建副本目录失败：{e}"))?;
         }
@@ -529,11 +568,15 @@ pub fn duplicate_instance(state: &AppState, id: &str) -> Result<Instance, String
         Ok(inst)
     })();
     if result.is_err() { let _ = remove_dir_checked(&instances_dir(&cfg), &target); }
-    result
+    let instance = result?;
+    progress.phase(100.0, "副本已创建", format!("已创建「{}」。", instance.name));
+    Ok(instance)
 }
 
-pub fn migrate_storage(state: &AppState, new_root: String) -> Result<String, String> {
+pub fn migrate_storage(state: &AppState, new_root: String, progress: &ProgressReporter) -> Result<String, String> {
     let _guard = state.try_lock("global", "存储迁移")?;
+    let title = "正在迁移存储…";
+    progress.working(title, "正在检查并准备新的存储位置…");
     let mut cfg = state.config();
     let new_path = PathBuf::from(normalize_path(Path::new(&new_root)));
     if !new_path.is_absolute() { return Err("存储位置必须是绝对路径。".into()); }
@@ -549,12 +592,23 @@ pub fn migrate_storage(state: &AppState, new_root: String) -> Result<String, Str
         let from = old_root.join(name); let to = new_path.join(name);
         if from.exists() {
             if to.exists() { return Err(format!("新存储位置已包含 {name}，为避免合并冲突请选择空目录或新的子目录。")); }
-            if fs::rename(&from, &to).is_err() { copy_tree(&from, &to, &|_| true).map_err(|e| format!("迁移 {name} 失败：{e}"))?; }
+            progress.working(title, format!("正在迁移 {name} 数据，请稍候…"));
+            if fs::rename(&from, &to).is_err() {
+                let mut moved = 0u64;
+                let mut on_file = |path: &Path| {
+                    moved = moved.saturating_add(1);
+                    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("文件");
+                    progress.tick(title, &format!("正在迁移 {name}：已复制 {moved} 个文件 · {file_name}"));
+                };
+                copy_tree_observed(&from, &to, &|_| true, &mut on_file).map_err(|e| format!("迁移 {name} 失败：{e}"))?;
+            }
         }
     }
+    progress.phase(96.0, title, "正在保存新的存储位置配置…");
     cfg.data_root = new_path.to_string_lossy().to_string();
     state.update_config(cfg.clone())?;
     let _ = fs::create_dir_all(&old_root);
     let _ = tail_log(&old_root, "storage", &format!("数据已迁移到 {}", cfg.data_root));
+    progress.phase(100.0, "存储迁移完成", format!("数据已迁移到 {}", cfg.data_root));
     Ok(format!("数据已迁移到 {}", cfg.data_root))
 }

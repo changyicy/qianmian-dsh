@@ -2,6 +2,7 @@ mod backup;
 mod download;
 mod instance;
 mod models;
+mod progress;
 mod recycle;
 mod state;
 mod util;
@@ -16,13 +17,13 @@ use tauri::{Emitter, Manager, WindowEvent};
 type R<T> = Result<T, String>;
 const BACKUP_OPERATION_LOCK: &str = "@backup-operation";
 
-fn backup_progress(app: &tauri::AppHandle, operation: &str) -> backup::ProgressReporter {
+fn task_progress(app: &tauri::AppHandle, operation: &str) -> progress::ProgressReporter {
     let events = app.clone();
-    let sink: backup::ProgressSink = Arc::new(move |payload| {
+    let sink: progress::ProgressSink = Arc::new(move |payload| {
         // Progress is advisory: a closed window must never turn a successful operation into a failure.
-        let _ = events.emit("backup-progress", payload);
+        let _ = events.emit("task-progress", payload);
     });
-    backup::ProgressReporter::new(operation, sink)
+    progress::ProgressReporter::new(operation, sink)
 }
 
 async fn run_blocking<T: Send + 'static>(task: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
@@ -42,38 +43,65 @@ fn get_dashboard(state: tauri::State<'_, AppState>) -> Dashboard {
 fn get_instance(state: tauri::State<'_, AppState>, id: String) -> R<Instance> { instance::get_instance(&state.config(), &id) }
 
 #[tauri::command]
-fn create_instance(app: tauri::AppHandle, state: tauri::State<'_, AppState>, input: instance::CreateInput) -> R<Instance> { instance::create_instance(&app, &state, input) }
-
-#[tauri::command]
-fn update_instance(state: tauri::State<'_, AppState>, id: String, name: String, workspace: String) -> R<Instance> { instance::update_instance(&state, &id, name, workspace) }
-
-#[tauri::command]
-fn start_instance(state: tauri::State<'_, AppState>, id: String) -> R<Instance> { instance::start_instance(&state, &id) }
-
-#[tauri::command]
-fn stop_instance(state: tauri::State<'_, AppState>, id: String) -> R<Instance> { instance::stop_instance(&state, &id) }
-
-#[tauri::command]
-fn delete_instance(state: tauri::State<'_, AppState>, id: String) -> R<ActionResult> { instance::delete_instance(&state, &id) }
-
-#[tauri::command]
-fn duplicate_instance(state: tauri::State<'_, AppState>, id: String) -> R<Instance> { instance::duplicate_instance(&state, &id) }
-
-#[tauri::command]
-fn pick_folder(title: String) -> R<Option<String>> {
-    let dialog = rfd::FileDialog::new().set_title(&title);
-    Ok(dialog.pick_folder().map(|p| util::normalize_path(&p)))
+async fn create_instance(app: tauri::AppHandle, state: tauri::State<'_, AppState>, input: instance::CreateInput) -> R<Instance> {
+    let state = state.inner().clone();
+    let progress = task_progress(&app, "create_instance");
+    run_blocking(move || instance::create_instance(&app, &state, input, &progress)).await
 }
 
 #[tauri::command]
-fn pick_file(title: String, filters: Vec<Vec<String>>) -> R<Option<String>> {
-    let mut dialog = rfd::FileDialog::new().set_title(&title);
-    // The renderer sends friendly filter groups; the backend only accepts an extension whitelist.
-    let mut exts: Vec<String> = Vec::new();
-    for group in filters { for ext in group { if ext.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && ext.len() <= 12 { exts.push(ext); } } }
-    let refs: Vec<&str> = exts.iter().map(String::as_str).collect();
-    if !refs.is_empty() { dialog = dialog.add_filter("支持的文件", &refs); }
-    Ok(dialog.pick_file().map(|p| util::normalize_path(&p)))
+async fn update_instance(state: tauri::State<'_, AppState>, id: String, name: String, workspace: String) -> R<Instance> {
+    let state = state.inner().clone();
+    run_blocking(move || instance::update_instance(&state, &id, name, workspace)).await
+}
+
+#[tauri::command]
+async fn start_instance(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String) -> R<Instance> {
+    let state = state.inner().clone();
+    let progress = task_progress(&app, "start_instance");
+    run_blocking(move || instance::start_instance(&state, &id, &progress)).await
+}
+
+#[tauri::command]
+async fn stop_instance(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String) -> R<Instance> {
+    let state = state.inner().clone();
+    let progress = task_progress(&app, "stop_instance");
+    run_blocking(move || instance::stop_instance(&state, &id, &progress)).await
+}
+
+#[tauri::command]
+async fn delete_instance(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String) -> R<ActionResult> {
+    let state = state.inner().clone();
+    let progress = task_progress(&app, "delete_instance");
+    run_blocking(move || instance::delete_instance(&state, &id, &progress)).await
+}
+
+#[tauri::command]
+async fn duplicate_instance(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String) -> R<Instance> {
+    let state = state.inner().clone();
+    let progress = task_progress(&app, "duplicate_instance");
+    run_blocking(move || instance::duplicate_instance(&state, &id, &progress)).await
+}
+
+#[tauri::command]
+async fn pick_folder(title: String) -> R<Option<String>> {
+    run_blocking(move || {
+        let dialog = rfd::FileDialog::new().set_title(&title);
+        Ok(dialog.pick_folder().map(|p| util::normalize_path(&p)))
+    }).await
+}
+
+#[tauri::command]
+async fn pick_file(title: String, filters: Vec<Vec<String>>) -> R<Option<String>> {
+    run_blocking(move || {
+        let mut dialog = rfd::FileDialog::new().set_title(&title);
+        // The renderer sends friendly filter groups; the backend only accepts an extension whitelist.
+        let mut exts: Vec<String> = Vec::new();
+        for group in filters { for ext in group { if ext.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && ext.len() <= 12 { exts.push(ext); } } }
+        let refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+        if !refs.is_empty() { dialog = dialog.add_filter("支持的文件", &refs); }
+        Ok(dialog.pick_file().map(|p| util::normalize_path(&p)))
+    }).await
 }
 
 #[tauri::command]
@@ -97,33 +125,58 @@ fn set_config(state: tauri::State<'_, AppState>, next: Config) -> R<Config> {
 }
 
 #[tauri::command]
-fn migrate_storage(state: tauri::State<'_, AppState>, new_root: String) -> R<String> { instance::migrate_storage(&state, new_root) }
+async fn migrate_storage(app: tauri::AppHandle, state: tauri::State<'_, AppState>, new_root: String) -> R<String> {
+    let state = state.inner().clone();
+    let progress = task_progress(&app, "migrate_storage");
+    run_blocking(move || instance::migrate_storage(&state, new_root, &progress)).await
+}
 
 #[tauri::command]
-fn get_latest_release(state: tauri::State<'_, AppState>) -> R<ReleaseInfo> { download::latest_release(&state) }
+async fn get_latest_release(state: tauri::State<'_, AppState>) -> R<ReleaseInfo> {
+    let state = state.inner().clone();
+    run_blocking(move || download::latest_release(&state)).await
+}
 
 #[tauri::command]
-fn list_downloaded_versions(state: tauri::State<'_, AppState>) -> R<Vec<ReleaseInfo>> { download::downloaded_versions(&state) }
+async fn list_downloaded_versions(state: tauri::State<'_, AppState>) -> R<Vec<ReleaseInfo>> {
+    let state = state.inner().clone();
+    run_blocking(move || download::downloaded_versions(&state)).await
+}
 
 #[tauri::command]
-fn list_downloads(state: tauri::State<'_, AppState>) -> Vec<DownloadTask> { download::list_downloads(&state) }
+async fn list_downloads(state: tauri::State<'_, AppState>) -> R<Vec<DownloadTask>> {
+    let state = state.inner().clone();
+    run_blocking(move || Ok(download::list_downloads(&state))).await
+}
 
 #[tauri::command]
-fn start_latest_download(state: tauri::State<'_, AppState>) -> R<DownloadTask> { download::start_latest_download(&state) }
+async fn start_latest_download(state: tauri::State<'_, AppState>) -> R<DownloadTask> {
+    let state = state.inner().clone();
+    run_blocking(move || download::start_latest_download(&state)).await
+}
 
 #[tauri::command]
-fn pause_download(state: tauri::State<'_, AppState>, id: String) -> R<DownloadTask> { download::pause_download(&state, &id) }
+async fn pause_download(state: tauri::State<'_, AppState>, id: String) -> R<DownloadTask> {
+    let state = state.inner().clone();
+    run_blocking(move || download::pause_download(&state, &id)).await
+}
 
 #[tauri::command]
-fn resume_download(state: tauri::State<'_, AppState>, id: String) -> R<DownloadTask> { download::resume_download(&state, &id) }
+async fn resume_download(state: tauri::State<'_, AppState>, id: String) -> R<DownloadTask> {
+    let state = state.inner().clone();
+    run_blocking(move || download::resume_download(&state, &id)).await
+}
 
 #[tauri::command]
-fn delete_download(state: tauri::State<'_, AppState>, id: String) -> R<()> { download::delete_download(&state, &id) }
+async fn delete_download(state: tauri::State<'_, AppState>, id: String) -> R<()> {
+    let state = state.inner().clone();
+    run_blocking(move || download::delete_download(&state, &id)).await
+}
 
 #[tauri::command]
 async fn create_backup(app: tauri::AppHandle, state: tauri::State<'_, AppState>, instance_id: String, kind: String, note: Option<String>) -> R<BackupMeta> {
     let state = state.inner().clone();
-    let progress = backup_progress(&app, "create_backup");
+    let progress = task_progress(&app, "create_backup");
     run_blocking(move || {
         let _guard = state.try_lock(BACKUP_OPERATION_LOCK, "备份与恢复")?;
         backup::create_backup_with_progress(&state, &instance_id, &kind, note.as_deref().unwrap_or(""), &progress)
@@ -136,7 +189,7 @@ fn list_backups(state: tauri::State<'_, AppState>) -> Vec<BackupMeta> { backup::
 #[tauri::command]
 async fn restore_backup(app: tauri::AppHandle, state: tauri::State<'_, AppState>, backup_id: String, new_instance: bool) -> R<ActionResult> {
     let state = state.inner().clone();
-    let progress = backup_progress(&app, "restore_backup");
+    let progress = task_progress(&app, "restore_backup");
     run_blocking(move || {
         let _guard = state.try_lock(BACKUP_OPERATION_LOCK, "备份与恢复")?;
         backup::restore_backup_with_progress(&state, &backup_id, new_instance, &progress)
@@ -170,7 +223,7 @@ async fn export_backup(state: tauri::State<'_, AppState>, backup_id: String) -> 
 #[tauri::command]
 async fn import_backup(app: tauri::AppHandle, state: tauri::State<'_, AppState>, source_zip: String) -> R<BackupMeta> {
     let state = state.inner().clone();
-    let progress = backup_progress(&app, "import_backup");
+    let progress = task_progress(&app, "import_backup");
     run_blocking(move || {
         let _guard = state.try_lock(BACKUP_OPERATION_LOCK, "备份与恢复")?;
         backup::import_backup_with_progress(&state, Path::new(&source_zip), &progress)
@@ -178,13 +231,16 @@ async fn import_backup(app: tauri::AppHandle, state: tauri::State<'_, AppState>,
 }
 
 #[tauri::command]
-fn read_logs(state: tauri::State<'_, AppState>, instance_id: String, lines: Option<usize>) -> R<String> {
-    let cfg = state.config();
-    let path = if instance_id == "launcher" { return read_log_tail(&data_root(&cfg).join("logs"), lines.unwrap_or(200).min(2000)); } else {
-        let item = instance::get_instance(&cfg, &instance_id)?;
-        PathBuf::from(item.logs_path).join("runtime.log")
-    };
-    read_log_tail(&path, lines.unwrap_or(240).min(2000))
+async fn read_logs(state: tauri::State<'_, AppState>, instance_id: String, lines: Option<usize>) -> R<String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let cfg = state.config();
+        let path = if instance_id == "launcher" { return read_log_tail(&data_root(&cfg).join("logs"), lines.unwrap_or(200).min(2000)); } else {
+            let item = instance::get_instance(&cfg, &instance_id)?;
+            PathBuf::from(item.logs_path).join("runtime.log")
+        };
+        read_log_tail(&path, lines.unwrap_or(240).min(2000))
+    }).await
 }
 
 fn read_log_tail(path: &Path, max_lines: usize) -> R<String> {

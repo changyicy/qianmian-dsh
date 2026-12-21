@@ -5,97 +5,17 @@ use crate::util::*;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+pub use crate::progress::{ProgressReporter, ProgressSink, TaskProgress as BackupProgress};
 
 const FORMAT: &str = "qianmian-dsh-backup-v1";
 const MAX_ENTRIES: usize = 250_000;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_UNCOMPRESSED_BYTES: u64 = 200 * 1024 * 1024 * 1024;
 const COPY_BUFFER_BYTES: usize = 256 * 1024;
-
-/// A lightweight progress event emitted by every long-running backup operation.
-/// `percent` is a real, monotonic estimate; `None` is reserved for work that cannot be measured.
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupProgress {
-    pub operation: String,
-    pub title: String,
-    pub detail: String,
-    pub percent: Option<u8>,
-}
-
-pub type ProgressSink = Arc<dyn Fn(BackupProgress) + Send + Sync>;
-
-#[derive(Default)]
-struct ReporterState {
-    last_emit: Option<Instant>,
-    last_percent: Option<u8>,
-}
-
-/// Maps local progress into nested stages while keeping percentages monotonic for the caller.
-#[derive(Clone)]
-pub struct ProgressReporter {
-    sink: Option<ProgressSink>,
-    operation: String,
-    start: f32,
-    end: f32,
-    state: Arc<Mutex<ReporterState>>,
-}
-
-impl ProgressReporter {
-    pub fn new(operation: &str, sink: ProgressSink) -> Self {
-        Self { sink: Some(sink), operation: operation.to_string(), start: 0.0, end: 100.0, state: Arc::new(Mutex::new(ReporterState::default())) }
-    }
-
-    fn silent(operation: &str) -> Self {
-        Self { sink: None, operation: operation.to_string(), start: 0.0, end: 100.0, state: Arc::new(Mutex::new(ReporterState::default())) }
-    }
-
-    fn scoped(&self, start: f32, end: f32) -> Self {
-        let span = self.end - self.start;
-        Self {
-            sink: self.sink.clone(),
-            operation: self.operation.clone(),
-            start: self.start + span * start / 100.0,
-            end: self.start + span * end / 100.0,
-            state: self.state.clone(),
-        }
-    }
-
-    fn emit(&self, percent: Option<f32>, title: &str, detail: String, force: bool) {
-        let Some(sink) = self.sink.as_ref() else { return; };
-        let Ok(mut state) = self.state.lock() else { return; };
-        let now = Instant::now();
-        if !force {
-            if let Some(last) = state.last_emit {
-                if now.duration_since(last) < Duration::from_millis(120) { return; }
-            }
-        }
-        let mapped = percent.map(|p| self.start + (self.end - self.start) * p.clamp(0.0, 100.0) / 100.0);
-        let rounded = mapped.map(|p| p.floor().clamp(0.0, 100.0) as u8);
-        let shown = match (rounded, state.last_percent) {
-            (Some(value), Some(previous)) => Some(value.max(previous)),
-            (Some(value), None) => Some(value),
-            (None, _) => None,
-        };
-        if let Some(value) = shown { state.last_percent = Some(value); }
-        state.last_emit = Some(now);
-        drop(state);
-        sink(BackupProgress { operation: self.operation.clone(), title: title.to_string(), detail, percent: shown });
-    }
-
-    fn phase(&self, percent: f32, title: &str, detail: impl Into<String>) {
-        self.emit(Some(percent), title, detail.into(), true);
-    }
-
-    fn step(&self, percent: f32, title: &str, detail: &str) {
-        self.emit(Some(percent), title, detail.to_string(), false);
-    }
-}
 
 fn scaled_percent(done: u64, total: u64, start: f32, end: f32) -> f32 {
     if total == 0 { return start; }
@@ -744,6 +664,7 @@ mod restore_tests {
     use crate::state::Inner;
     use std::collections::{HashMap, HashSet};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     fn fixture_state(root: &Path) -> AppState {
         let cfg = Config { data_root: root.to_string_lossy().to_string(), ..Config::default() };

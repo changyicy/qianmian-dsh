@@ -6,15 +6,32 @@
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
+use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows_sys::Win32::UI::Shell::{
     SHFileOperationW, SHFILEOPSTRUCTW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
     FOF_NOERRORUI, FOF_SILENT,
 };
 
+/// Shell file operations run on a Tauri blocking worker now, not on the UI thread.
+/// Give that worker a COM apartment for the duration of the operation.
+struct ComApartment;
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
 pub fn move_to_recycle_bin(path: &Path) -> Result<(), String> {
     if !path.is_dir() {
         return Err("要删除的实例目录不存在。".into());
     }
+    let hr = unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
+    if hr < 0 {
+        return Err(format!("无法为回收站操作初始化后台线程（COM 错误 0x{:08X}）。目录未改动，请重试。", hr as u32));
+    }
+    // S_OK and S_FALSE both require a matching CoUninitialize.
+    let _apartment = ComApartment;
     // The API expects a double-NUL-terminated list of absolute paths.
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     wide.extend([0, 0]);

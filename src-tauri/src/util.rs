@@ -178,19 +178,31 @@ pub fn copy_tree<F>(src: &Path, dst: &Path, filter: &F) -> Result<(), String>
 where
     F: Fn(&Path) -> bool,
 {
-    let mut ancestors = Vec::new();
-    copy_tree_inner(src, dst, filter, &mut ancestors, 0)
+    copy_tree_observed(src, dst, filter, &mut |_| {})
 }
 
-fn copy_tree_inner<F>(
+/// Same copy semantics as `copy_tree`, with a callback after every file lands in the destination.
+/// Long-running callers use it to report indeterminate progress without changing what is copied.
+pub fn copy_tree_observed<F, O>(src: &Path, dst: &Path, filter: &F, on_file: &mut O) -> Result<(), String>
+where
+    F: Fn(&Path) -> bool,
+    O: FnMut(&Path),
+{
+    let mut ancestors = Vec::new();
+    copy_tree_inner(src, dst, filter, &mut ancestors, 0, on_file)
+}
+
+fn copy_tree_inner<F, O>(
     src: &Path,
     dst: &Path,
     filter: &F,
     ancestors: &mut Vec<PathBuf>,
     depth: usize,
+    on_file: &mut O,
 ) -> Result<(), String>
 where
     F: Fn(&Path) -> bool,
+    O: FnMut(&Path),
 {
     if depth > 48 {
         return Err("目录嵌套层级过深，已停止复制以避免循环。".into());
@@ -214,12 +226,13 @@ where
             Err(_) => continue, // dangling link
         };
         if meta.is_dir() {
-            copy_tree_inner(&from, &to, filter, ancestors, depth + 1)?;
+            copy_tree_inner(&from, &to, filter, ancestors, depth + 1, on_file)?;
         } else if meta.is_file() {
             if let Some(parent) = to.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
             }
             fs::copy(&from, &to).map_err(|e| format!("复制 {} 失败：{e}", from.display()))?;
+            on_file(&to);
         }
     }
     ancestors.pop();

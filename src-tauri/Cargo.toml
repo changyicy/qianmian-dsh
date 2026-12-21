@@ -1,6 +1,6 @@
 [package]
 name = "qianmian-dsh"
-version = "1.0.0"
+version = "1.0.1"
 description = "千面 DSH - DSH 多实例管理平台"
 authors = ["changyicy"]
 edition = "2021"
@@ -27,7 +27,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 walkdir = "2"
 dirs = "6"
 rfd = "0.15"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
 
 [profile.release]
 panic = "abort"
