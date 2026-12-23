@@ -16,6 +16,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
@@ -594,7 +596,7 @@ pub fn prepare_downloaded_runtime(state: &AppState, version: &str) -> Result<Pat
     if staging.exists() { fs::remove_dir_all(&staging).map_err(|e| format!("无法清理未完成的版本安装目录：{e}"))?; }
     fs::create_dir_all(&staging).map_err(|e| format!("无法创建版本安装目录：{e}"))?;
     let output = format!("-o{}", staging.to_string_lossy());
-    let result = Command::new(&extractor).args(["x", &output, "-y", "-bd", "-bso0", "-bsp0"]).arg(&installer).current_dir(&staging).output().map_err(|e| format!("无法启动千面内置解包工具：{e}"));
+    let result = Command::new(&extractor).args(["x", &output, "-y", "-bd", "-bso0", "-bsp0"]).arg(&installer).current_dir(&staging).creation_flags(0x08000000).output().map_err(|e| format!("无法启动千面内置解包工具：{e}"));
     match result {
         Ok(out) if out.status.success() => {}
         Ok(out) => {

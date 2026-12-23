@@ -1,7 +1,7 @@
 {
   "name": "qianmian-dsh",
   "private": true,
-  "version": "1.0.3",
+  "version": "1.0.4",
   "type": "module",
   "description": "千面 DSH — 基于 Tauri 2、Vue 3 与 Rust 的 DSH 多实例管理平台",
   "license": "GPL-3.0-only",

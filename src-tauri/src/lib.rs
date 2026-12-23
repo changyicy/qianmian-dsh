@@ -1,3 +1,4 @@
+mod asar_peers;
 mod backup;
 mod download;
 mod instance;

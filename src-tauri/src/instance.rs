@@ -257,6 +257,9 @@ pub(crate) fn ensure_plugin_link(store: &Path) -> Result<(), String> {
             return Err("无法建立实例插件目录映射，请检查磁盘权限。".into());
         }
     }
+    // Official shared libraries are optional peer dependencies of profile plugins. Seed them
+    // into the instance's own plugin directory so plugins enable offline on a clean profile.
+    crate::asar_peers::seed_shared_peers(store)?;
     Ok(())
 }
 

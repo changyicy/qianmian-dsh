@@ -254,7 +254,7 @@ onBeforeUnmount(() => { clearInterval(pollTimer); clearInterval(elapsedTimer); i
     <div class="side-foot"><b>一机千面，互不打扰</b><p>每个实例都有自己的配置、会话与工作区。</p></div>
   </aside>
   <main class="main">
-    <header class="top"><div class="crumb">工作台 <span>／</span> <b>{{ nav.find(n => n.id === page)?.label }}</b></div><div class="top-right"><span class="online-pill"><i class="dot"></i>启动器在线</span><span>v{{ dash.appVersion || '1.0.3' }}</span></div></header>
+    <header class="top"><div class="crumb">工作台 <span>／</span> <b>{{ nav.find(n => n.id === page)?.label }}</b></div><div class="top-right"><span class="online-pill"><i class="dot"></i>启动器在线</span><span>v{{ dash.appVersion || '1.0.4' }}</span></div></header>
     <div class="scroll">
       <transition name="fade" mode="out-in"><div :key="page" class="page">
 
