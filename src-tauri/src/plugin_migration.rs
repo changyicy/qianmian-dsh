@@ -112,7 +112,7 @@ fn normalize_local_links(profile: &Path, target_store: &Path) -> Result<(usize, 
         .and_then(Value::as_object)
         .map(|deps| deps.len())
         .unwrap_or(0);
-    let plugins = target_store.join("plugins");
+    let plugins = target_store.join("plugins").join("node_modules");
     let mut replacements: Vec<(String, String)> = Vec::new();
     if let Some(deps) = manifest.get_mut("dependencies").and_then(Value::as_object_mut) {
         for (name, value) in deps.iter_mut() {
@@ -125,7 +125,7 @@ fn normalize_local_links(profile: &Path, target_store: &Path) -> Result<(usize, 
             if !Path::new(old_target).is_absolute() || !plugins.join(name).is_dir() {
                 continue;
             }
-            let new_spec = format!("link:../../../plugins/{name}");
+            let new_spec = format!("link:../../../plugins/node_modules/{name}");
             replacements.push((spec, new_spec.clone()));
             *value = Value::String(new_spec);
         }
@@ -166,7 +166,7 @@ pub(crate) fn migrate_plugin_environment(
 ) -> Result<PluginMigration, String> {
     let target_config = target_store.join("config");
     let target_profile = target_config.join("profiles").join("desktop");
-    let target_plugins = target_store.join("plugins");
+    let target_plugins = target_store.join("plugins").join("node_modules");
     if !target_plugins.is_dir() {
         return Err("目标插件目录尚未准备完成，已取消迁移。".into());
     }
@@ -368,7 +368,7 @@ mod tests {
 
     fn target_fixture(root: &Path) -> PathBuf {
         let store = root.join("new-instance");
-        fs::create_dir_all(store.join("plugins")).unwrap();
+        fs::create_dir_all(store.join("plugins").join("node_modules")).unwrap();
         fs::create_dir_all(store.join("config").join("profiles").join("desktop")).unwrap();
         store
     }
@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(summary.path_refs, 3);
         assert_eq!(summary.files, 9);
         let target_profile = target.join("config").join("profiles").join("desktop");
-        let copied_plugin = target.join("plugins").join("@local").join("dafeiyu-balance").join("index.js");
+        let copied_plugin = target.join("plugins").join("node_modules").join("@local").join("dafeiyu-balance").join("index.js");
         assert!(copied_plugin.is_file());
         assert!(!fs::symlink_metadata(&copied_plugin).unwrap().file_type().is_symlink());
         assert!(target_profile.join("package.json").is_file());
@@ -434,11 +434,11 @@ mod tests {
         assert!(target.join("config").join("mnemon-data").join("data").join("default.db").is_file());
 
         let manifest: Value = serde_json::from_str(&fs::read_to_string(target_profile.join("package.json")).unwrap()).unwrap();
-        assert_eq!(manifest["dependencies"]["@local/dafeiyu-balance"], "link:../../../plugins/@local/dafeiyu-balance");
+        assert_eq!(manifest["dependencies"]["@local/dafeiyu-balance"], "link:../../../plugins/node_modules/@local/dafeiyu-balance");
         assert_eq!(manifest["dependencies"]["@official/plugin"], "^1.2.3");
         let lock = fs::read_to_string(target_profile.join("pnpm-lock.yaml")).unwrap();
         assert!(!lock.contains("D:/dev/dafeiyu-balance"));
-        assert_eq!(lock.matches("link:../../../plugins/@local/dafeiyu-balance").count(), 2);
+        assert_eq!(lock.matches("link:../../../plugins/node_modules/@local/dafeiyu-balance").count(), 2);
         let patch = fs::read_to_string(target_profile.join("cordis.patch.yml")).unwrap();
         let old_config = normalize_path(&source.config);
         let new_config = normalize_path(&target.join("config"));
@@ -460,10 +460,10 @@ mod tests {
         let scratch = Scratch::new("nonempty");
         let (_runtime, source) = source_fixture(&scratch.0);
         let target = target_fixture(&scratch.0);
-        write(&target.join("plugins").join("existing.txt"), b"keep");
+        write(&target.join("plugins").join("node_modules").join("existing.txt"), b"keep");
         let error = migrate_plugin_environment(&source, &target, &Arc::new(ProgressReporter::silent("test"))).unwrap_err();
         assert!(error.contains("不是空目录"));
         assert!(!target.join("config").join("mnemon-data").exists());
-        assert_eq!(fs::read(target.join("plugins").join("existing.txt")).unwrap(), b"keep");
+        assert_eq!(fs::read(target.join("plugins").join("node_modules").join("existing.txt")).unwrap(), b"keep");
     }
 }

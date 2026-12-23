@@ -198,26 +198,64 @@ pub fn rewrite_workspace_registry(config_dir: &Path, old_workspace: &Path, new_w
     Ok(changed)
 }
 
-/// Keep the real, instance-private plugin directory at versions\<id>\plugins.
+/// Keep the real, instance-private plugin directory at versions\<id>\plugins\node_modules.
 /// DSH resolves profile plugins below DSH_HOME; a directory junction makes both paths name the same isolated folder.
+/// The real path must contain a parent literally named `node_modules`: Node ESM resolves package
+/// specifiers from the realpath of the importing file, so a junction directly to `plugins` breaks
+/// peer/hoisted dependency resolution (`ERR_MODULE_NOT_FOUND`) for official DSH plugins.
 pub(crate) fn ensure_plugin_link(store: &Path) -> Result<(), String> {
     let plugins = store.join("plugins");
     fs::create_dir_all(&plugins).map_err(|e| format!("无法创建插件目录：{e}"))?;
+    let modules = plugins.join("node_modules");
+    fs::create_dir_all(&modules).map_err(|e| format!("无法创建插件包目录：{e}"))?;
+    // Upgrade instances created before the node_modules layout: their installed packages
+    // and pnpm metadata sit directly under `plugins`.
+    for entry in fs::read_dir(&plugins).map_err(|e| format!("读取插件目录失败：{e}"))? {
+        let entry = entry.map_err(|e| format!("读取插件目录项失败：{e}"))?;
+        if entry.file_name() == "node_modules" {
+            continue;
+        }
+        let target = modules.join(entry.file_name());
+        if target.exists() || fs::symlink_metadata(&target).is_ok() {
+            continue;
+        }
+        fs::rename(entry.path(), &target).map_err(|e| format!("迁移旧插件目录失败：{e}"))?;
+    }
     let parent = store.join("config").join("profiles").join("desktop");
     fs::create_dir_all(&parent).map_err(|e| format!("无法创建配置目录：{e}"))?;
     let link = parent.join("node_modules");
-    if fs::symlink_metadata(&link).is_ok() {
-        return Ok(());
+    let mut linked = false;
+    if let Ok(meta) = fs::symlink_metadata(&link) {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            return Err("实例插件映射位置已被普通文件夹占用，请检查该实例配置目录。".into());
+        }
+        let expected = fs::canonicalize(&modules).ok();
+        linked = expected.is_some() && fs::canonicalize(&link).ok() == expected;
+        if !linked {
+            let status = Command::new("cmd.exe")
+                .args(["/D", "/C", "rmdir"])
+                .arg(&link)
+                .creation_flags(0x08000000)
+                .status()
+                .map_err(|e| format!("无法移除旧插件目录映射：{e}"))?;
+            if !status.success() {
+                return Err("无法移除旧插件目录映射，请检查磁盘权限。".into());
+            }
+        }
     }
-    let status = Command::new("cmd.exe")
-        .args(["/D", "/C", "mklink", "/J"])
-        .arg(&link)
-        .arg(&plugins)
-        .creation_flags(0x08000000)
-        .status()
-        .map_err(|e| format!("无法建立插件目录映射：{e}"))?;
-    if !status.success() || !link.is_dir() {
-        return Err("无法建立实例插件目录映射，请检查磁盘权限。".into());
+    if !linked {
+        let status = Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&modules)
+            .creation_flags(0x08000000)
+            .status()
+            .map_err(|e| format!("无法建立插件目录映射：{e}"))?;
+        if !status.success() || !link.is_dir() {
+            return Err("无法建立实例插件目录映射，请检查磁盘权限。".into());
+        }
     }
     Ok(())
 }
@@ -630,4 +668,44 @@ pub fn migrate_storage(state: &AppState, new_root: String, progress: &ProgressRe
     let _ = tail_log(&old_root, "storage", &format!("数据已迁移到 {}", cfg.data_root));
     progress.phase(100.0, "存储迁移完成", format!("数据已迁移到 {}", cfg.data_root));
     Ok(format!("数据已迁移到 {}", cfg.data_root))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_link_uses_real_node_modules_and_upgrades_legacy_layout() {
+        let root = std::env::temp_dir().join(format!("qianmian-plugin-link-{}", new_id()));
+        let store = root.join("versions").join("instance");
+        fs::create_dir_all(store.join("plugins").join("legacy-plugin")).unwrap();
+        fs::write(store.join("plugins").join("legacy-plugin").join("index.js"), b"export {};").unwrap();
+        let link = store.join("config").join("profiles").join("desktop").join("node_modules");
+
+        ensure_plugin_link(&store).unwrap();
+        let modules = store.join("plugins").join("node_modules");
+        assert!(modules.is_dir());
+        assert_eq!(fs::read(modules.join("legacy-plugin").join("index.js")).unwrap(), b"export {};");
+        assert_eq!(fs::canonicalize(&link).unwrap(), fs::canonicalize(&modules).unwrap());
+        // Idempotent on repeated calls.
+        ensure_plugin_link(&store).unwrap();
+        assert_eq!(fs::canonicalize(&link).unwrap(), fs::canonicalize(&modules).unwrap());
+        // A legacy junction pointing directly at `plugins` is repaired to `plugins\node_modules`.
+        Command::new("cmd.exe")
+            .args(["/D", "/C", "rmdir"])
+            .arg(&link)
+            .creation_flags(0x08000000)
+            .status()
+            .unwrap();
+        Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(store.join("plugins"))
+            .creation_flags(0x08000000)
+            .status()
+            .unwrap();
+        ensure_plugin_link(&store).unwrap();
+        assert_eq!(fs::canonicalize(&link).unwrap(), fs::canonicalize(&modules).unwrap());
+        let _ = fs::remove_dir_all(&root);
+    }
 }

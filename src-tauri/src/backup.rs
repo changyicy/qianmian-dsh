@@ -584,6 +584,9 @@ pub fn restore_backup_with_progress(state: &AppState, backup_id: &str, new_insta
             // created private plugin directory empty just because node_modules is a link.
             if matches!(meta.kind.as_str(), "full" | "plugins") {
                 copy_clean(&source_snapshot.join("plugins"), &store.join("plugins"), &mut meter)?;
+                // Archived payloads may use the pre-1.0.3 flat plugins layout; upgrade them
+                // into plugins\node_modules so official DSH resolves plugins from the real path.
+                crate::instance::ensure_plugin_link(&store)?;
             }
             // Self-contained legacy packages carry a compatible runtime inside store/runtime.
             // copy_clean relocates only the freshly extracted copy into this instance's private store.
@@ -802,7 +805,7 @@ mod restore_tests {
         assert_eq!(PathBuf::from(&inst.workspace), store.join("workspace"));
         assert_eq!(fs::read(store.join("workspace").join("hello.txt")).unwrap(), b"PRIVATE");
         assert_eq!(PathBuf::from(&inst.runtime_exe), store.join("runtime").join("deepseek-harness.exe"));
-        assert_eq!(fs::read(store.join("plugins").join("example").join("data.bin")).unwrap(), b"PLUGIN-PAYLOAD");
+        assert_eq!(fs::read(store.join("plugins").join("node_modules").join("example").join("data.bin")).unwrap(), b"PLUGIN-PAYLOAD");
         assert_eq!(fs::read(store.join("config/profiles/desktop/node_modules/example/data.bin")).unwrap(), b"PLUGIN-PAYLOAD");
         let registry = fs::read_to_string(store.join("config").join("storages").join("workspace.json")).unwrap();
         assert!(registry.to_lowercase().contains(&store.join("workspace").to_string_lossy().to_lowercase().replace('\\', "\\\\")) || registry.to_lowercase().contains(&store.join("workspace").to_string_lossy().to_lowercase()));
@@ -828,7 +831,7 @@ mod restore_tests {
         let result = restore_backup(&state, &imported.id, true).unwrap();
         let inst = result.instance.unwrap();
         let store = PathBuf::from(&inst.store_path);
-        assert_eq!(fs::read(store.join("plugins/example/data.bin")).unwrap(), b"PLUGIN-ONLY-PAYLOAD");
+        assert_eq!(fs::read(store.join("plugins/node_modules/example/data.bin")).unwrap(), b"PLUGIN-ONLY-PAYLOAD");
         assert_eq!(fs::read(store.join("config/profiles/desktop/node_modules/example/package.json")).unwrap(), b"{\"installed\":true}");
         // Every new instance gets its own workspace and logs directories, even without workspace payloads.
         assert!(store.join("workspace").is_dir());
