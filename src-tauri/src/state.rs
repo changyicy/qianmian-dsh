@@ -85,7 +85,7 @@ pub fn data_root(cfg: &Config) -> PathBuf {
 
 pub fn ensure_layout(cfg: &Config) -> Result<(), String> {
     let root = data_root(cfg);
-    for dir in ["versions", "backups", "downloads", "shared", "logs"] {
+    for dir in ["instances", "backups", "downloads", "shared", "logs"] {
         fs::create_dir_all(root.join(dir)).map_err(|e| format!("无法创建数据目录：{e}"))?;
     }
     // Fail early with a readable message when the selected drive is read-only.

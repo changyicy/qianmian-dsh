@@ -1,4 +1,4 @@
-use crate::instance::{ensure_workspace_registry, get_instance, load_raw, rewrite_workspace_registry};
+use crate::instance::{get_instance, load_raw, store_dir};
 use crate::models::{ActionResult, BackupMeta, Instance};
 use crate::state::{data_root, ensure_layout, AppState};
 use crate::util::*;
@@ -9,7 +9,7 @@ use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-pub use crate::progress::{ProgressReporter, ProgressSink, TaskProgress as BackupProgress};
+pub use crate::progress::{ProgressReporter, TaskProgress as BackupProgress};
 
 const FORMAT: &str = "qianmian-dsh-backup-v1";
 const MAX_ENTRIES: usize = 250_000;
@@ -27,7 +27,7 @@ fn backups_dir(state: &AppState) -> PathBuf { data_root(&state.config()).join("b
 fn valid_kind(kind: &str) -> bool { matches!(kind, "full" | "config" | "plugins" | "workspace") }
 
 fn find_runtime_exe(install_dir: &Path) -> Option<PathBuf> {
-    ["deepseek-harness.exe", "DeepSeek Harness.exe", "resources/app/dsh/Resources/deepseek-harness.exe"].iter()
+    [crate::official::OFFICIAL_EXE_NAME, "deepseek-harness.exe", "resources/app/dsh/Resources/deepseek-harness.exe"].iter()
         .map(|rel| rel.split('/').fold(install_dir.to_path_buf(), |p, part| p.join(part)))
         .find(|p| p.is_file())
 }
@@ -56,41 +56,66 @@ fn should_skip(path: &Path, root: &Path) -> bool {
     text.contains("\\cache\\") || text.contains("\\code cache\\") || text.contains("\\gpucache\\") || text.ends_with("\\cache") || text.ends_with("\\gpucache") || text.contains("singleton") || text.ends_with("\\lockfile") || text.ends_with(".log")
 }
 
+/// Enumerate regular files and directories while materializing links (pnpm junctions on Windows)
+/// into ordinary archive entries. Canonical ancestors stop loops; the entry cap keeps a hostile or
+/// accidental link farm from exhausting memory or producing an archive restore would reject.
+fn collect_backup_entries(root: &Path, filter: &dyn Fn(&Path) -> bool) -> Vec<(String, bool, u64)> {
+    fn walk(root: &Path, dir: &Path, prefix: &str, filter: &dyn Fn(&Path) -> bool, ancestors: &mut Vec<PathBuf>, out: &mut Vec<(String, bool, u64)>) {
+        if out.len() >= MAX_ENTRIES { return; }
+        let Ok(entries) = fs::read_dir(dir) else { return; };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if should_skip(&path, root) || !filter(&path) { continue; }
+            let Ok(meta) = fs::metadata(&path) else { continue; };
+            let name = entry.file_name().to_string_lossy().replace('\\', "/");
+            let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+            if meta.is_dir() {
+                out.push((rel.clone(), true, 0));
+                if ancestors.len() >= 64 { continue; }
+                let key = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                if ancestors.contains(&key) { continue; }
+                ancestors.push(key);
+                walk(root, &path, &rel, filter, ancestors, out);
+                ancestors.pop();
+            } else if meta.is_file() {
+                out.push((rel, false, meta.len()));
+            }
+            if out.len() >= MAX_ENTRIES { break; }
+        }
+    }
+    let mut out = Vec::new();
+    if !root.exists() { return out; }
+    let mut ancestors = Vec::new();
+    if let Ok(root_key) = fs::canonicalize(root) { ancestors.push(root_key); }
+    walk(root, root, "", filter, &mut ancestors, &mut out);
+    out
+}
+
 fn count_backup_bytes(root: &Path) -> u64 {
-    if !root.exists() { return 0; }
-    WalkDir::new(root).follow_links(false).into_iter().filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file() && !should_skip(e.path(), root))
-        .filter_map(|e| fs::metadata(e.path()).ok().map(|m| m.len()))
-        .fold(0u64, u64::saturating_add)
+    collect_backup_entries(root, &|_| true).into_iter().filter(|(_, is_dir, _)| !*is_dir).fold(0u64, |sum, (_, _, len)| sum.saturating_add(len))
 }
 
 fn add_dir(zip: &mut ZipWriter<File>, prefix: &str, root: &Path, filter: &dyn Fn(&Path) -> bool, progress: &ProgressReporter, title: &str, processed: &mut u64, total: u64) -> Result<u64, String> {
-    if !root.exists() { return Ok(0); }
     let mut bytes = 0u64;
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).unix_permissions(0o644);
-    for entry in WalkDir::new(root).follow_links(false).into_iter().filter_map(Result::ok) {
-        let path = entry.path();
-        if path == root { continue; }
-        if should_skip(path, root) || !filter(path) { continue; }
-        if entry.file_type().is_symlink() { continue; }
-        let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+    for (rel, is_dir, _) in collect_backup_entries(root, filter) {
         let name = format!("{prefix}/{rel}");
-        if entry.file_type().is_dir() { zip.add_directory(format!("{name}/"), opts).map_err(|e| e.to_string())?; }
-        else if entry.file_type().is_file() {
-            let meta = fs::metadata(path).map_err(|e| e.to_string())?;
-            bytes += meta.len();
-            // Individual files that disappear from a live app are skipped rather than failing the whole backup.
-            let Ok(mut file) = File::open(path) else { continue; };
-            zip.start_file(name, opts).map_err(|e| e.to_string())?;
-            let mut buf = vec![0u8; COPY_BUFFER_BYTES];
-            loop {
-                let n = file.read(&mut buf).map_err(|e| format!("读取备份源文件失败：{e}"))?;
-                if n == 0 { break; }
-                zip.write_all(&buf[..n]).map_err(|e| format!("写入备份失败：{e}"))?;
-                bytes += n as u64;
-                *processed = processed.saturating_add(n as u64);
-                progress.step(scaled_percent(*processed, total, 0.0, 96.0), title, "正在压缩并写入备份数据…");
-            }
+        if is_dir {
+            zip.add_directory(format!("{name}/"), opts).map_err(|e| e.to_string())?;
+            continue;
+        }
+        let path = root.join(&rel);
+        // Individual files that disappear from a live app are skipped rather than failing the whole backup.
+        let Ok(mut file) = File::open(&path) else { continue; };
+        zip.start_file(name, opts).map_err(|e| e.to_string())?;
+        let mut buf = vec![0u8; COPY_BUFFER_BYTES];
+        loop {
+            let n = file.read(&mut buf).map_err(|e| format!("读取备份源文件失败：{e}"))?;
+            if n == 0 { break; }
+            zip.write_all(&buf[..n]).map_err(|e| format!("写入备份失败：{e}"))?;
+            bytes = bytes.saturating_add(n as u64);
+            *processed = processed.saturating_add(n as u64);
+            progress.step(scaled_percent(*processed, total, 0.0, 96.0), title, "正在压缩并写入备份数据…");
         }
     }
     Ok(bytes)
@@ -98,8 +123,8 @@ fn add_dir(zip: &mut ZipWriter<File>, prefix: &str, root: &Path, filter: &dyn Fn
 
 fn add_group(zip: &mut ZipWriter<File>, prefix: &str, root: &Path, filter: &dyn Fn(&Path) -> bool, file_count: &mut u64, source_bytes: &mut u64, progress: &ProgressReporter, title: &str, processed: &mut u64, total: u64) -> Result<(), String> {
     if root.exists() {
-        *file_count += WalkDir::new(root).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file() && !should_skip(e.path(), root)).count() as u64;
-        *source_bytes += add_dir(zip, prefix, root, filter, progress, title, processed, total)?;
+        *file_count += collect_backup_entries(root, filter).iter().filter(|(_, is_dir, _)| !*is_dir).count() as u64;
+        *source_bytes = source_bytes.saturating_add(add_dir(zip, prefix, root, filter, progress, title, processed, total)?);
     }
     Ok(())
 }
@@ -128,17 +153,15 @@ fn create_backup_impl(state: &AppState, id: &str, kind: &str, note: &str, progre
     let store = PathBuf::from(&instance.store_path);
     let workspace = PathBuf::from(&instance.workspace);
     let all = |_: &Path| true;
-    let plugin_manifest = store.join("config").join("profiles").join("desktop").join("package.json");
+    let profile_dir = store.join("config").join("profiles").join("desktop");
     let mut total = 0u64;
     if kind == "full" || kind == "config" { total = total.saturating_add(count_backup_bytes(&store.join("config"))); }
     if kind == "full" {
         total = total.saturating_add(count_backup_bytes(&store.join("electron")));
         total = total.saturating_add(count_backup_bytes(&store.join("logs")));
-        total = total.saturating_add(count_backup_bytes(&store.join("plugins")));
     }
     if kind == "plugins" {
-        total = total.saturating_add(count_backup_bytes(&store.join("plugins")));
-        if plugin_manifest.is_file() { total = total.saturating_add(fs::metadata(&plugin_manifest).map(|m| m.len()).unwrap_or(0)); }
+        total = total.saturating_add(count_backup_bytes(&profile_dir));
     }
     if kind == "full" || kind == "workspace" { total = total.saturating_add(count_backup_bytes(&workspace)); }
     progress.phase(0.0, title, "正在压缩并写入备份数据…");
@@ -152,24 +175,9 @@ fn create_backup_impl(state: &AppState, id: &str, kind: &str, note: &str, progre
         if kind == "full" {
             add_group(&mut zip, "store/electron", &store.join("electron"), &all, &mut file_count, &mut source_bytes, progress, title, &mut processed, total)?;
             add_group(&mut zip, "store/logs", &store.join("logs"), &all, &mut file_count, &mut source_bytes, progress, title, &mut processed, total)?;
-            add_group(&mut zip, "store/plugins", &store.join("plugins"), &all, &mut file_count, &mut source_bytes, progress, title, &mut processed, total)?;
         }
         if kind == "plugins" {
-            let p = store.join("plugins");
-            add_group(&mut zip, "store/plugins", &p, &all, &mut file_count, &mut source_bytes, progress, title, &mut processed, total)?;
-            if plugin_manifest.is_file() {
-                let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-                zip.start_file("store/config/profiles/desktop/package.json", opts).map_err(|e| e.to_string())?;
-                let mut f = File::open(&plugin_manifest).map_err(|e| e.to_string())?;
-                let mut buf = vec![0u8; COPY_BUFFER_BYTES];
-                loop {
-                    let n = f.read(&mut buf).map_err(|e| format!("读取插件清单失败：{e}"))?;
-                    if n == 0 { break; }
-                    zip.write_all(&buf[..n]).map_err(|e| format!("写入备份失败：{e}"))?;
-                    processed = processed.saturating_add(n as u64);
-                    progress.step(scaled_percent(processed, total, 0.0, 96.0), title, "正在压缩并写入备份数据…");
-                }
-            }
+            add_group(&mut zip, "store/config/profiles/desktop", &profile_dir, &all, &mut file_count, &mut source_bytes, progress, title, &mut processed, total)?;
         }
         if kind == "full" || kind == "workspace" { add_group(&mut zip, "workspace", &workspace, &all, &mut file_count, &mut source_bytes, progress, title, &mut processed, total)?; }
         progress.phase(97.0, title, "正在完成备份归档…");
@@ -506,142 +514,103 @@ pub fn restore_backup_with_progress(state: &AppState, backup_id: &str, new_insta
             let _keep = guard;
             // Safety snapshot before overwriting an existing instance.
             let _safety = create_backup_impl(state, &meta.instance_id, "full", "恢复前自动安全备份", &progress.scoped(18.0, 55.0), "正在创建恢复前安全备份").map_err(|e| format!("无法创建恢复前安全备份：{e}"))?;
-            let mut copy_total = match meta.kind.as_str() {
-                "full" => ["config", "electron", "logs", "plugins"].iter().fold(dir_size(&source_snapshot.join("config")), |acc, name| acc.saturating_add(dir_size(&source_snapshot.join(name))))
+            let copy_total = match meta.kind.as_str() {
+                "full" => dir_size(&source_snapshot.join("config"))
+                    .saturating_add(dir_size(&source_snapshot.join("electron")))
+                    .saturating_add(dir_size(&source_snapshot.join("logs")))
                     .saturating_add(dir_size(&verified.staging.join("workspace"))),
                 "config" => dir_size(&source_snapshot.join("config")),
-                "plugins" => dir_size(&source_snapshot.join("plugins")),
+                "plugins" => dir_size(&source_snapshot.join("config").join("profiles").join("desktop")),
                 "workspace" => dir_size(&verified.staging.join("workspace")),
                 _ => 0,
             };
             progress.phase(55.0, base_title, "正在写回配置与工作区数据…");
             let mut meter = CopyMeter::new(progress, base_title, "正在写回配置与工作区数据…", copy_total, 55.0, 97.0);
-            let _ = &mut copy_total;
             match meta.kind.as_str() {
                 "full" => {
                     for d in ["config", "electron", "logs"] { copy_clean(&source_snapshot.join(d), &store.join(d), &mut meter)?; }
-                    copy_clean(&source_snapshot.join("plugins"), &store.join("plugins"), &mut meter)?;
                     copy_clean(&verified.staging.join("workspace"), Path::new(&current.workspace), &mut meter)?;
-                    crate::instance::ensure_plugin_link(&store)?;
                 }
-                "config" => { copy_clean(&source_snapshot.join("config"), &store.join("config"), &mut meter)?; crate::instance::ensure_plugin_link(&store)?; }
-                "plugins" => { copy_clean(&source_snapshot.join("plugins"), &store.join("plugins"), &mut meter)?; crate::instance::ensure_plugin_link(&store)?; },
+                "config" => copy_clean(&source_snapshot.join("config"), &store.join("config"), &mut meter)?,
+                "plugins" => copy_clean(&source_snapshot.join("config").join("profiles").join("desktop"), &store.join("config").join("profiles").join("desktop"), &mut meter)?,
                 "workspace" => copy_clean(&verified.staging.join("workspace"), Path::new(&current.workspace), &mut meter)?,
                 _ => return Err("不支持的备份类型。".into()),
             }
+            crate::official::sanitize_copied_profile(&store.join("config"));
             progress.phase(98.0, base_title, "正在更新实例记录…");
             instance.last_error = None; instance.pid = None;
             instance.history.insert(0, crate::models::HistoryEntry { action: "恢复备份".into(), version: instance.version.clone(), at: now_iso(), note: format!("{} · {}", meta.kind, meta.id) });
-            let mut to_save = instance.clone();
-            crate::util::atomic_write(&store.join("instance.json"), &serde_json::to_vec_pretty(&to_save).map_err(|e| e.to_string())?)?;
-            let _ = &mut to_save;
+            crate::util::atomic_write(&store.join("instance.json"), &serde_json::to_vec_pretty(&instance).map_err(|e| e.to_string())?)?;
             let updated = get_instance(&cfg, &meta.instance_id)?;
-            return Ok(ActionResult { message: format!("已从备份恢复原实例「{}」。配置或插件恢复后请重新启动使其生效。", updated.name), instance: Some(updated.clone()), backup: Some(meta) });
+            return Ok(ActionResult { message: format!("已从备份恢复原实例「{}」。配置或插件恢复后请重新启动使其生效。", updated.name), instance: Some(updated), backup: Some(meta) });
         }
-        // Restore as a brand-new independent instance. The source instance does not need to exist anymore.
         if !matches!(meta.kind.as_str(), "full" | "config" | "plugins") { return Err("工作区备份只恢复到原实例（会先创建安全备份）；不能单独克隆成新实例。".into()); }
         let source_instance = load_raw(&cfg, &meta.instance_id).ok();
         let original_ws = verified.manifest.get("workspacePath").and_then(|v| v.as_str()).map(PathBuf::from);
-        // Archived legacy snapshots may pin the instance to their still-existing original project workspace.
-        // Never write backup payload into that workspace; ordinary backups always get a new private directory.
         let keep_workspace = meta.kind == "full"
             && verified.manifest.get("keepWorkspace").and_then(|v| v.as_bool()).unwrap_or(false)
             && original_ws.as_ref().map(|p| p.is_dir()).unwrap_or(false);
         let id = new_id();
-        let store = data_root(&cfg).join("versions").join(&id);
+        let store = store_dir(&cfg, &id);
         let private_ws = store.join("workspace");
         let workspace = if keep_workspace { original_ws.clone().unwrap_or_else(|| private_ws.clone()) } else { private_ws.clone() };
-        // Curated snapshots may carry the instance's real display name. Ordinary backups keep the explicit "- 恢复" suffix.
         let preserve_name = verified.manifest.get("preserveInstanceName").and_then(|v| v.as_bool()).unwrap_or(false);
         let preferred_name = if preserve_name { meta.instance_name.clone() } else { format!("{} - 恢复", meta.instance_name) };
         let mut name = preferred_name.clone();
         let mut n = 2;
         while crate::instance::list_instances(&cfg).iter().any(|i| i.name.eq_ignore_ascii_case(&name)) { name = format!("{} {}", preferred_name, n); n += 1; }
         let mut copy_total = dir_size(&source_snapshot.join("config"));
-        if matches!(meta.kind.as_str(), "full" | "plugins") {
-            copy_total = copy_total.saturating_add(dir_size(&source_snapshot.join("plugins")));
-        }
         if meta.kind == "full" {
             copy_total = copy_total.saturating_add(dir_size(&source_snapshot.join("electron")));
             if !keep_workspace { copy_total = copy_total.saturating_add(dir_size(&verified.staging.join("workspace"))); }
-            if source_snapshot.join("runtime").is_dir() { copy_total = copy_total.saturating_add(dir_size(&source_snapshot.join("runtime"))); }
         }
         progress.phase(18.0, base_title, "正在写入独立实例的数据…");
-        let mut meter = CopyMeter::new(progress, base_title, "正在复制配置、插件与工作区数据…", copy_total, 18.0, 93.0);
-        let _ = &mut copy_total;
+        let mut meter = CopyMeter::new(progress, base_title, "正在复制官方配置、插件与工作区数据…", copy_total, 18.0, 93.0);
         let result = (|| -> Result<Instance, String> {
             fs::create_dir_all(store.join("logs")).map_err(|e| e.to_string())?;
             if !keep_workspace { fs::create_dir_all(&private_ws).map_err(|e| e.to_string())?; }
             copy_clean(&source_snapshot.join("config"), &store.join("config"), &mut meter)?;
-            crate::instance::ensure_plugin_link(&store)?;
+            crate::official::sanitize_copied_profile(&store.join("config"));
             rewrite_embedded_mnemon_paths(&store.join("config"))?;
             if meta.kind == "full" {
                 copy_clean(&source_snapshot.join("electron"), &store.join("electron"), &mut meter)?;
                 if !keep_workspace { copy_clean(&verified.staging.join("workspace"), &private_ws, &mut meter)?; }
             }
-            // A clone must own its installed plugins just like its config and workspace.
-            // The archived payload lives under store/plugins; never leave the freshly
-            // created private plugin directory empty just because node_modules is a link.
-            if matches!(meta.kind.as_str(), "full" | "plugins") {
-                copy_clean(&source_snapshot.join("plugins"), &store.join("plugins"), &mut meter)?;
-                // Archived payloads may use the pre-1.0.3 flat plugins layout; upgrade them
-                // into plugins\node_modules so official DSH resolves plugins from the real path.
-                crate::instance::ensure_plugin_link(&store)?;
-            }
-            // Self-contained legacy packages carry a compatible runtime inside store/runtime.
-            // copy_clean relocates only the freshly extracted copy into this instance's private store.
-            let mut embedded_exe: Option<PathBuf> = None;
-            if meta.kind == "full" && source_snapshot.join("runtime").is_dir() {
-                copy_clean(&source_snapshot.join("runtime"), &store.join("runtime"), &mut meter)?;
-                embedded_exe = find_runtime_exe(&store.join("runtime"));
-                if embedded_exe.is_none() { return Err("恢复包内嵌运行时不完整：未找到 DSH 主程序。".into()); }
-            }
-            progress.phase(94.0, base_title, "正在更新工作区登记…");
+            progress.phase(94.0, base_title, "正在调整工作区记录…");
+            // The official DSH registers the workspace on startup; only redirect paths already
+            // present in a copied official workspace.json so the clone never touches the source.
             let ws_file = store.join("config").join("storages").join("workspace.json");
-            let mut rewritten = false;
-            if keep_workspace {
-                // The vendorized backup carries the recovered workspace registry and session ids.
-                ensure_workspace_registry(&store.join("config"), &workspace)?;
-                rewritten = true;
-            } else if ws_file.exists() {
-                if let Some(old) = original_ws.as_ref() {
-                    rewritten = rewrite_workspace_registry(&store.join("config"), old, &workspace)? > 0;
-                    if !rewritten {
-                        // Even a config-only backup must not point its clone at another instance's workspace.
-                        if let Ok(text) = fs::read_to_string(&ws_file) {
-                            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text) {
-                                let now = now_utc_millis();
-                                v["tables"]["workspaces"] = serde_json::json!({ format!("ws-{}", new_id()): { "path": normalize_path(&workspace), "title": "default-workspace", "sessionIds": [], "createdAt": now, "updatedAt": now } });
-                                let wid = v["tables"]["workspaces"].as_object().unwrap().keys().next().cloned().unwrap();
-                                v["global"] = serde_json::json!({ "initialized": true, "workspaceIds": [wid], "archivedSessionIds": [], "pinnedSessionIds": [], "defaultWorkspaceId": wid });
-                                atomic_write(&ws_file, &serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?)?;
-                                rewritten = true;
+            if !keep_workspace && ws_file.is_file() {
+                if let Ok(text) = fs::read_to_string(&ws_file) {
+                    if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text) {
+                        if let Some(workspaces) = v.pointer_mut("/tables/workspaces").and_then(serde_json::Value::as_object_mut) {
+                            for ws in workspaces.values_mut() {
+                                let old = ws.get("path").and_then(|p| p.as_str()).unwrap_or("");
+                                let keep = original_ws.as_ref().map(|orig| same_path(Path::new(old), orig)).unwrap_or(false);
+                                if old.is_empty() || keep || Path::new(old).starts_with(&store) { continue; }
+                                ws["path"] = serde_json::Value::String(normalize_path(&workspace));
+                                ws["updatedAt"] = serde_json::Value::String(now_utc_millis());
                             }
+                            atomic_write(&ws_file, &serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?)?;
                         }
                     }
                 }
             }
-            if !rewritten { ensure_workspace_registry(&store.join("config"), &workspace)?; }
-            let has_embedded_runtime = embedded_exe.is_some();
-            let runtime_path = embedded_exe
-                .or_else(|| source_instance.map(|i| PathBuf::from(i.runtime_exe)).filter(|p| p.is_file()))
-                .or_else(|| {
-                    let versions = data_root(&cfg).join("versions");
-                    fs::read_dir(versions).ok()?.flatten().map(|e| e.path()).filter(|p| p != &store).find_map(|p| find_runtime_exe(&p))
-                })
-                .ok_or("未找到可用的 DSH 运行时；此备份未内嵌运行时，请先通过千面安装对应版本，或使用包含兼容运行时的完整恢复包。")?;
-            let runtime = runtime_path.to_string_lossy().to_string();
+            let runtime_path = source_instance.map(|i| PathBuf::from(i.runtime_exe)).filter(|p| p.is_file())
+                .or_else(|| crate::download::prepare_downloaded_runtime(state, "").ok())
+                .ok_or("未找到可用的官方 DSH 程序；请先在「下载管理」下载官方版本。")?;
+            let runtime = crate::official::find_official_exe(&runtime_path).unwrap_or(runtime_path);
             let now = now_iso();
             progress.phase(98.0, base_title, "正在登记新实例…");
-            let note = if has_embedded_runtime { format!("{} · {} · 内嵌兼容运行时", meta.kind, meta.id) } else { format!("{} · {}", meta.kind, meta.id) };
-            let mut inst = Instance { id: id.clone(), name, folder: format!("versions\\{id}"), version: meta.version.clone(), source: "restore".into(), runtime_exe: runtime, workspace: workspace.to_string_lossy().to_string(), created_at: now.clone(), history: vec![crate::models::HistoryEntry { action: "恢复为新实例".into(), version: meta.version.clone(), at: now, note }], ..Default::default() };
+            let note = format!("{} · {} · 官方程序共用，配置与会话独立", meta.kind, meta.id);
+            let mut inst = Instance { id: id.clone(), name, folder: format!("instances\\{id}"), version: meta.version.clone(), source: "restore".into(), runtime_exe: normalize_path(&runtime), workspace: normalize_path(&workspace), created_at: now, history: vec![crate::models::HistoryEntry { action: "恢复为新实例".into(), version: meta.version.clone(), at: now_iso(), note }], ..Default::default() };
             inst.pid = None; inst.last_error = None;
             crate::util::atomic_write(&store.join("instance.json"), &serde_json::to_vec_pretty(&inst).map_err(|e| e.to_string())?)?;
             get_instance(&cfg, &id)
         })();
         if result.is_err() { let _ = fs::remove_dir_all(&store); }
         let inst = result?;
-        Ok(ActionResult { message: format!("已恢复为全新实例「{}」。启动后请检查旧插件兼容性与登录状态。", inst.name), instance: Some(inst), backup: Some(meta) })
+        Ok(ActionResult { message: format!("已恢复为全新实例「{}」。启动后请检查插件与登录状态。", inst.name), instance: Some(inst), backup: Some(meta) })
     })();
     let _ = fs::remove_dir_all(&verified.staging);
     if result.is_ok() { progress.phase(100.0, base_title, "恢复完成"); }
@@ -705,6 +674,22 @@ mod restore_tests {
         (reporter, events)
     }
 
+    fn fixture_download(state: &AppState, version: &str) -> PathBuf {
+        let root = PathBuf::from(&state.config().data_root).join("downloads").join(version);
+        fs::create_dir_all(&root).unwrap();
+        let exe = root.join(crate::official::OFFICIAL_EXE_NAME);
+        fs::write(&exe, b"official-fixture-exe").unwrap();
+        let receipt = crate::official::OfficialReceipt {
+            version: version.into(),
+            installer_name: "deepseek-harness-0.3.0-rc.4-win-x64.exe".into(),
+            installer_sha256: String::new(),
+            installed_at: "2026-12-23T00:00:00Z".into(),
+            exe: normalize_path(&exe),
+        };
+        crate::official::write_receipt(&root, &receipt).unwrap();
+        exe
+    }
+
     #[test]
     fn progress_scopes_map_to_real_ranges_and_never_go_backwards() {
         let (reporter, events) = recorder("restore_backup");
@@ -738,8 +723,8 @@ mod restore_tests {
     }
 
     #[test]
-    fn restores_self_contained_legacy_snapshot_without_source_instance_or_writing_original_workspace() {
-        let root = std::env::temp_dir().join(format!("qianmian-legacy-restore-{}", new_id()));
+    fn restores_official_snapshot_without_source_instance_or_writing_original_workspace() {
+        let root = std::env::temp_dir().join(format!("qianmian-official-restore-{}", new_id()));
         fs::create_dir_all(&root).unwrap();
         let original_ws = root.join("original-workspace");
         fs::create_dir_all(&original_ws).unwrap();
@@ -747,31 +732,23 @@ mod restore_tests {
         let archive = root.join("legacy.zip");
         fixture_zip(&archive, "full", true, &original_ws, &[
             ("store/config/profiles/desktop/package.json", b"{}"),
-            ("store/config/profiles/desktop/cordis.patch.yml", b"cliPath: '__QIANMIAN_MNEMON_CLI__'\ndataDir: '__QIANMIAN_MNEMON_DIR__'\n"),
-            ("store/config/mnemon-data/bin/mnemon.exe", b"fixture-cli"),
-            ("store/config/mnemon-data/data/data/default/mnemon.db", b"fixture-db"),
             ("store/electron/Local State", b"{}"),
-            ("store/runtime/DeepSeek Harness.exe", b"fixture-runtime"),
             ("workspace/payload-only.txt", b"PAYLOAD"),
         ]);
         let state = fixture_state(&root.join("launcher-data"));
+        let official_exe = fixture_download(&state, "0.3.0-rc.4");
         let imported = import_backup(&state, &archive).unwrap();
         assert_eq!(imported.kind, "full");
         let result = restore_backup(&state, &imported.id, true).unwrap();
         let inst = result.instance.unwrap();
         let store = PathBuf::from(&inst.store_path);
-        assert_eq!(fs::read(store.join("runtime").join("DeepSeek Harness.exe")).unwrap(), b"fixture-runtime");
-        assert_eq!(PathBuf::from(&inst.runtime_exe), store.join("runtime").join("DeepSeek Harness.exe"));
+        assert_eq!(PathBuf::from(&inst.runtime_exe), official_exe);
         assert_eq!(PathBuf::from(&inst.workspace), original_ws);
         assert_eq!(fs::read(original_ws.join("keep-me.txt")).unwrap(), b"ORIGINAL");
         assert!(!original_ws.join("payload-only.txt").exists());
         assert!(!store.join("workspace").exists());
-        assert_eq!(fs::read(store.join("config").join("mnemon-data").join("data/data/default/mnemon.db")).unwrap(), b"fixture-db");
-        let yaml = fs::read_to_string(store.join("config").join("profiles/desktop/cordis.patch.yml")).unwrap();
-        assert!(!yaml.contains("__QIANMIAN_MNEMON_"));
-        assert!(yaml.contains(&store.join("config").join("mnemon-data").join("bin").join("mnemon.exe").to_string_lossy().to_string()));
-        assert!(yaml.contains(&store.join("config").join("mnemon-data").to_string_lossy().to_string()));
-        assert!(inst.history[0].note.contains("内嵌兼容运行时"));
+        assert_eq!(fs::read(store.join("config").join("profiles/desktop/package.json")).unwrap(), b"{}");
+        assert!(inst.history[0].note.contains("官方程序共用"));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -783,12 +760,12 @@ mod restore_tests {
         fixture_zip(&archive, "full", false, &root.join("missing-source-workspace"), &[
             ("store/config/profiles/desktop/package.json", b"{}"),
             ("store/electron/Local State", b"{}"),
-            ("store/plugins/example/package.json", b"{\"installed\":true}"),
-            ("store/plugins/example/data.bin", b"PLUGIN-PAYLOAD"),
-            ("store/runtime/deepseek-harness.exe", b"fixture-runtime"),
+            ("store/config/profiles/desktop/node_modules/example/package.json", b"{\"installed\":true}"),
+            ("store/config/profiles/desktop/node_modules/example/data.bin", b"PLUGIN-PAYLOAD"),
             ("workspace/hello.txt", b"PRIVATE"),
         ]);
         let state = fixture_state(&root.join("launcher-data"));
+        let official_exe = fixture_download(&state, "0.3.0-rc.4");
         let imported = import_backup(&state, &archive).unwrap();
         let (reporter, events) = recorder("restore_backup");
         let result = restore_backup_with_progress(&state, &imported.id, true, &reporter).unwrap();
@@ -804,11 +781,10 @@ mod restore_tests {
         let store = PathBuf::from(&inst.store_path);
         assert_eq!(PathBuf::from(&inst.workspace), store.join("workspace"));
         assert_eq!(fs::read(store.join("workspace").join("hello.txt")).unwrap(), b"PRIVATE");
-        assert_eq!(PathBuf::from(&inst.runtime_exe), store.join("runtime").join("deepseek-harness.exe"));
-        assert_eq!(fs::read(store.join("plugins").join("node_modules").join("example").join("data.bin")).unwrap(), b"PLUGIN-PAYLOAD");
+        assert_eq!(PathBuf::from(&inst.runtime_exe), official_exe);
         assert_eq!(fs::read(store.join("config/profiles/desktop/node_modules/example/data.bin")).unwrap(), b"PLUGIN-PAYLOAD");
-        let registry = fs::read_to_string(store.join("config").join("storages").join("workspace.json")).unwrap();
-        assert!(registry.to_lowercase().contains(&store.join("workspace").to_string_lossy().to_lowercase().replace('\\', "\\\\")) || registry.to_lowercase().contains(&store.join("workspace").to_string_lossy().to_lowercase()));
+        // Official DSH registers the workspace on startup; no legacy workspace.json rewrite is needed.
+        assert!(!store.join("config").join("storages").join("workspace.json").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -819,26 +795,23 @@ mod restore_tests {
         let archive = root.join("plugins.zip");
         fixture_zip(&archive, "plugins", false, &root.join("missing-workspace"), &[
             ("store/config/profiles/desktop/package.json", b"{}"),
-            ("store/plugins/example/package.json", b"{\"installed\":true}"),
-            ("store/plugins/example/data.bin", b"PLUGIN-ONLY-PAYLOAD"),
+            ("store/config/profiles/desktop/node_modules/example/package.json", b"{\"installed\":true}"),
+            ("store/config/profiles/desktop/node_modules/example/data.bin", b"PLUGIN-ONLY-PAYLOAD"),
         ]);
         let state = fixture_state(&root.join("launcher-data"));
-        // A plugins-only package carries no runtime; make the installed donor runtime discoverable.
-        let donor_runtime = root.join("launcher-data/versions/donor");
-        fs::create_dir_all(&donor_runtime).unwrap();
-        fs::write(donor_runtime.join("deepseek-harness.exe"), b"donor-runtime").unwrap();
+        // A plugins-only package carries no runtime; use the installed official download.
+        let official_exe = fixture_download(&state, "0.3.0-rc.4");
         let imported = import_backup(&state, &archive).unwrap();
         let result = restore_backup(&state, &imported.id, true).unwrap();
         let inst = result.instance.unwrap();
         let store = PathBuf::from(&inst.store_path);
-        assert_eq!(fs::read(store.join("plugins/node_modules/example/data.bin")).unwrap(), b"PLUGIN-ONLY-PAYLOAD");
         assert_eq!(fs::read(store.join("config/profiles/desktop/node_modules/example/package.json")).unwrap(), b"{\"installed\":true}");
         // Every new instance gets its own workspace and logs directories, even without workspace payloads.
         assert!(store.join("workspace").is_dir());
         assert_eq!(fs::read_dir(store.join("workspace")).unwrap().count(), 0);
         assert!(store.join("logs").is_dir());
         assert!(!store.join("electron").exists());
-        assert_eq!(PathBuf::from(&inst.runtime_exe), donor_runtime.join("deepseek-harness.exe"));
+        assert_eq!(PathBuf::from(&inst.runtime_exe), official_exe);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -905,6 +878,47 @@ mod restore_tests {
         assert!(!root.join("outside.txt").exists());
         assert!(!root.join("launcher-data").join("outside.txt").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn backup_materializes_junctioned_pnpm_packages() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let base = std::env::temp_dir().join(format!("qianmian-backup-junction-{}", new_id()));
+        let root = base.join("profile");
+        let node_modules = root.join("node_modules");
+        let target = base.join("external-plugin-payload");
+        let link = node_modules.join("example-plugin");
+        fs::create_dir_all(&node_modules).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("package.json"), b"plugin-payload").unwrap();
+        let status = Command::new("cmd")
+            .arg("/C").arg("mklink").arg("/J").arg(&link).arg(&target)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status().unwrap();
+        assert!(status.success(), "could not create a directory junction for the test");
+        let total = count_backup_bytes(&root);
+        assert_eq!(total, 14);
+        let archive_path = base.join("backup.zip");
+        let mut zip = ZipWriter::new(File::create(&archive_path).unwrap());
+        let reporter = ProgressReporter::silent("test");
+        let mut processed = 0u64;
+        let bytes = add_dir(&mut zip, "store/config/profiles/desktop", &root, &|_| true, &reporter, "test", &mut processed, total).unwrap();
+        zip.finish().unwrap();
+        assert_eq!(bytes, 14);
+        assert_eq!(processed, 14);
+        let mut archive = ZipArchive::new(File::open(&archive_path).unwrap()).unwrap();
+        let names: Vec<String> = (0..archive.len()).map(|i| archive.by_index(i).unwrap().name().to_string()).collect();
+        let payload = "store/config/profiles/desktop/node_modules/example-plugin/package.json";
+        assert!(names.iter().any(|name| name == payload), "missing materialized payload: {names:?}");
+        let mut text = String::new();
+        archive.by_name(payload).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "plugin-payload");
+        drop(archive);
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_dir_all(&base);
     }
 
 }

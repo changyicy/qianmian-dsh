@@ -62,10 +62,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn validate_instance_name(raw: &str) -> Result<String, String> {
+    validate_instance_name_optional(raw)?.ok_or_else(|| "实例名称不能为空。".into())
+}
+
+/// Empty means "未命名实例": the folder is keyed by UUID, never by a preset name.
+pub fn validate_instance_name_optional(raw: &str) -> Result<Option<String>, String> {
     let name = raw.trim();
     let count = name.chars().count();
     if count == 0 {
-        return Err("实例名称不能为空。".into());
+        return Ok(None);
     }
     if count > 40 {
         return Err("实例名称最多 40 个字符。".into());
@@ -87,7 +92,7 @@ pub fn validate_instance_name(raw: &str) -> Result<String, String> {
     if reserved {
         return Err("实例名称不能使用 Windows 保留设备名。".into());
     }
-    Ok(name.to_string())
+    Ok(Some(name.to_string()))
 }
 
 pub fn tail_log(root: &Path, category: &str, message: &str) {

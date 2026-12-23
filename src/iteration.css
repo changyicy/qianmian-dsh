@@ -76,6 +76,16 @@
 .scope-chips{display:flex;flex-wrap:wrap;gap:6px}.scope-chips span{font-size:10.5px;color:#596f89;background:#fff;border:1px solid #dfe8f2;border-radius:6px;padding:4px 8px}
 .delete-reassure{display:flex;align-items:flex-start;gap:10px;max-width:464px;margin:0 auto;padding:11px 13px;border:1px solid #cfe9df;border-radius:11px;background:linear-gradient(110deg,#f1fbf6,#f8fdfb);text-align:left}.reassure-icon{flex:none;width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:#dff5ea;color:#17825e;font-size:18px;line-height:1;font-weight:600}
 .delete-reassure b{display:block;font-size:11.5px;color:#246c55;margin-bottom:2px}.delete-reassure p{margin:0;font-size:10.5px;line-height:1.65;color:#5f8778}.delete-reassure p b{display:inline;font-size:inherit;margin:0;color:#2e745d}
+.delete-busy{display:flex;align-items:flex-start;gap:10px;max-width:464px;margin:10px auto 0;padding:11px 13px;border:1px solid #d6e5fa;border-radius:11px;background:linear-gradient(110deg,#f2f7ff,#f9fbff);text-align:left}.delete-busy b{display:block;font-size:11.5px;color:#2c5c9e;margin-bottom:2px}.delete-busy p{margin:0;font-size:10.5px;line-height:1.65;color:#5f7899}.delete-spinner{flex:none;width:20px;height:20px;margin-top:2px;border:2px solid #cfe0fa;border-top-color:#3b7ee6;border-radius:50%;animation:qm-spin .8s linear infinite}@keyframes qm-spin{to{transform:rotate(360deg)}}
 .btn.danger-solid{background:linear-gradient(135deg,#e78276,#d65e55);color:#fff;box-shadow:0 5px 13px #d45f5230;border:1px solid transparent}.btn.danger-solid:hover:not(:disabled){box-shadow:0 7px 16px #d45f5240;background:linear-gradient(135deg,#e1776b,#cc554c)}.btn.danger-solid:disabled{opacity:.58;box-shadow:none}
 .delete-foot-note{font-size:10px;color:#8b9cb0;line-height:1.45;padding-right:8px}
 @media(max-width:800px){.official-main{align-items:flex-start;flex-direction:column}.official-action{width:100%}.official-action .btn{width:100%}.download-flow-head{align-items:flex-start;flex-direction:column}.detail-layout{grid-template-columns:1fr}.detail-root{align-items:flex-start;flex-wrap:wrap}.root-open{width:100%}.delete-foot-note{display:none}.path-open{padding-left:5px}}
+/* 下载管理：GitHub 版本列表 */
+.release-list{padding:4px 14px}
+.release-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px dashed #e8eef6;flex-wrap:wrap}
+.release-row:last-child{border-bottom:0}
+.release-main{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.release-main b{font-size:12.5px;color:#2d4b70}
+.release-main small{font-size:10px;color:#8698ae;margin-left:4px}
+.check-line{display:flex!important;align-items:center;gap:7px;cursor:pointer;font-weight:550!important}
+.check-line input{width:auto;margin:0}

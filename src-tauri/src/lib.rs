@@ -1,9 +1,8 @@
-mod asar_peers;
 mod backup;
 mod download;
 mod instance;
 mod models;
-mod plugin_migration;
+mod official;
 mod progress;
 mod recycle;
 mod state;
@@ -112,9 +111,12 @@ fn set_config(state: tauri::State<'_, AppState>, next: Config) -> R<Config> {
     let mut cfg = next;
     cfg.data_root = util::normalize_path(Path::new(cfg.data_root.trim()));
     if !Path::new(&cfg.data_root).is_absolute() { return Err("存储位置必须是绝对路径。".into()); }
-    let feed = cfg.download_feed.trim().trim_end_matches('/').to_string();
-    if !feed.starts_with("https://") { return Err("更新源必须使用 HTTPS。".into()); }
-    cfg.download_feed = format!("{feed}/");
+    let feed = cfg.download_feed.trim().to_string();
+    if !feed.starts_with("https://") { return Err("版本源必须使用 HTTPS。".into()); }
+    cfg.download_feed = feed;
+    let installer = cfg.installer_url.trim().to_string();
+    if !installer.starts_with("https://") { return Err("官方安装包地址必须使用 HTTPS。".into()); }
+    cfg.installer_url = installer;
     cfg.channel = cfg.channel.trim().to_string();
     if cfg.channel.is_empty() || !cfg.channel.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { return Err("通道名只能包含字母、数字、连字符和下划线。".into()); }
     if cfg.stop_timeout_seconds < 2 || cfg.stop_timeout_seconds > 120 { return Err("停止等待时间必须在 2–120 秒之间。".into()); }
@@ -137,6 +139,27 @@ async fn migrate_storage(app: tauri::AppHandle, state: tauri::State<'_, AppState
 async fn get_latest_release(state: tauri::State<'_, AppState>) -> R<ReleaseInfo> {
     let state = state.inner().clone();
     run_blocking(move || download::latest_release(&state)).await
+}
+
+#[tauri::command]
+async fn list_github_releases(state: tauri::State<'_, AppState>) -> R<Vec<ReleaseInfo>> {
+    let state = state.inner().clone();
+    run_blocking(move || download::github_releases(&state.config())).await
+}
+
+#[tauri::command]
+async fn pump_download(state: tauri::State<'_, AppState>) -> R<DownloadTask> {
+    let state = state.inner().clone();
+    run_blocking(move || download::pump_download(&state)).await
+}
+
+#[tauri::command]
+async fn prepare_local_source(state: tauri::State<'_, AppState>, path: String) -> R<String> {
+    let state = state.inner().clone();
+    run_blocking(move || {
+        let (exe, _) = download::prepare_local_source(&state, Path::new(&path))?;
+        Ok(util::normalize_path(&exe))
+    }).await
 }
 
 #[tauri::command]
@@ -266,7 +289,11 @@ fn read_log_tail(path: &Path, max_lines: usize) -> R<String> {
 #[tauri::command]
 fn open_instance_folder(state: tauri::State<'_, AppState>, instance_id: String) -> R<()> {
     let cfg = state.config();
-    let path = if instance_id == "root" { data_root(&cfg) } else if instance_id == "launcher" { config_file().parent().unwrap_or(Path::new(".")).to_path_buf() } else if instance_id == "downloads" { data_root(&cfg).join("downloads") } else { PathBuf::from(instance::get_instance(&cfg, &instance_id)?.store_path) };
+    let path = if instance_id == "root" { data_root(&cfg) }
+        else if instance_id == "launcher" { config_file().parent().unwrap_or(Path::new(".")).to_path_buf() }
+        else if instance_id == "downloads" { download::downloads_dir(&cfg) }
+        else if let Some(version) = instance_id.strip_prefix("download:") { download::installed_root(&cfg, version).ok_or("版本标识无效。")? }
+        else { PathBuf::from(instance::get_instance(&cfg, &instance_id)?.store_path) };
     fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     std::process::Command::new("explorer.exe").arg(&path).spawn().map_err(|e| e.to_string())?;
     Ok(())
@@ -288,7 +315,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            get_dashboard, get_instance, create_instance, update_instance, start_instance, stop_instance, delete_instance, duplicate_instance, pick_folder, pick_file, set_config, migrate_storage, get_latest_release, list_downloaded_versions, list_downloads, start_latest_download, pause_download, resume_download, delete_download, create_backup, list_backups, restore_backup, delete_backup, export_backup, import_backup, read_logs, open_instance_folder
+            get_dashboard, get_instance, create_instance, update_instance, start_instance, stop_instance, delete_instance, duplicate_instance, pick_folder, pick_file, set_config, migrate_storage, get_latest_release, list_github_releases, list_downloaded_versions, list_downloads, start_latest_download, pump_download, pause_download, resume_download, delete_download, prepare_local_source, create_backup, list_backups, restore_backup, delete_backup, export_backup, import_backup, read_logs, open_instance_folder
         ])
         .run(tauri::generate_context!())
         .expect("启动千面 DSH 失败");
