@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::CloseHandle;
-use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE};
 
 pub fn now_iso() -> String {
@@ -62,15 +62,10 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn validate_instance_name(raw: &str) -> Result<String, String> {
-    validate_instance_name_optional(raw)?.ok_or_else(|| "实例名称不能为空。".into())
-}
-
-/// Empty means "未命名实例": the folder is keyed by UUID, never by a preset name.
-pub fn validate_instance_name_optional(raw: &str) -> Result<Option<String>, String> {
     let name = raw.trim();
     let count = name.chars().count();
     if count == 0 {
-        return Ok(None);
+        return Err("实例名称不能为空。".into());
     }
     if count > 40 {
         return Err("实例名称最多 40 个字符。".into());
@@ -92,7 +87,7 @@ pub fn validate_instance_name_optional(raw: &str) -> Result<Option<String>, Stri
     if reserved {
         return Err("实例名称不能使用 Windows 保留设备名。".into());
     }
-    Ok(Some(name.to_string()))
+    Ok(name.to_string())
 }
 
 pub fn tail_log(root: &Path, category: &str, message: &str) {
@@ -119,6 +114,37 @@ pub fn process_alive(pid: u32) -> bool {
         CloseHandle(handle);
         ok != 0 && code == 259 // STILL_ACTIVE
     }
+}
+
+/// A recorded PID can be reused by Windows after the original DSH launcher exits.
+/// Only treat it as this instance when the executable image is still its own runtime.
+pub fn process_is_instance_runtime(pid: u32, runtime_exe: &str) -> bool {
+    if !process_alive(pid) {
+        return false;
+    }
+    let actual = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut buffer = vec![0u16; 32768];
+        let mut length = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length);
+        CloseHandle(handle);
+        if ok == 0 || length == 0 {
+            return false;
+        }
+        PathBuf::from(String::from_utf16_lossy(&buffer[..length as usize]))
+    };
+    let Ok(actual) = fs::canonicalize(actual) else {
+        return false;
+    };
+    let Ok(expected) = fs::canonicalize(runtime_exe) else {
+        return false;
+    };
+    actual
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&expected.to_string_lossy())
 }
 
 static mut CLOSE_TARGET_PID: u32 = 0;

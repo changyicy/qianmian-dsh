@@ -1,14 +1,15 @@
+mod asar_peers;
 mod backup;
 mod download;
 mod instance;
 mod models;
-mod official;
+mod plugin_migration;
 mod progress;
 mod recycle;
 mod state;
 mod util;
 
-use models::{ActionResult, BackupMeta, Config, Dashboard, DownloadTask, Instance, ReleaseInfo};
+use models::{ActionResult, BackupMeta, Config, Dashboard, Instance};
 use state::{config_file, data_root, ensure_layout, AppState};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,6 +52,12 @@ async fn create_instance(app: tauri::AppHandle, state: tauri::State<'_, AppState
 }
 
 #[tauri::command]
+async fn list_official_versions(state: tauri::State<'_, AppState>) -> R<download::OfficialCatalog> {
+    let state = state.inner().clone();
+    run_blocking(move || download::list_official_versions(&state)).await
+}
+
+#[tauri::command]
 async fn update_instance(state: tauri::State<'_, AppState>, id: String, name: String, workspace: String) -> R<Instance> {
     let state = state.inner().clone();
     run_blocking(move || instance::update_instance(&state, &id, name, workspace)).await
@@ -85,6 +92,13 @@ async fn duplicate_instance(app: tauri::AppHandle, state: tauri::State<'_, AppSt
 }
 
 #[tauri::command]
+async fn repair_instance(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String) -> R<Instance> {
+    let state = state.inner().clone();
+    let progress = task_progress(&app, "repair_instance");
+    run_blocking(move || instance::repair_instance(&state, &id, &progress)).await
+}
+
+#[tauri::command]
 async fn pick_folder(title: String) -> R<Option<String>> {
     run_blocking(move || {
         let dialog = rfd::FileDialog::new().set_title(&title);
@@ -111,14 +125,6 @@ fn set_config(state: tauri::State<'_, AppState>, next: Config) -> R<Config> {
     let mut cfg = next;
     cfg.data_root = util::normalize_path(Path::new(cfg.data_root.trim()));
     if !Path::new(&cfg.data_root).is_absolute() { return Err("存储位置必须是绝对路径。".into()); }
-    let feed = cfg.download_feed.trim().to_string();
-    if !feed.starts_with("https://") { return Err("版本源必须使用 HTTPS。".into()); }
-    cfg.download_feed = feed;
-    let installer = cfg.installer_url.trim().to_string();
-    if !installer.starts_with("https://") { return Err("官方安装包地址必须使用 HTTPS。".into()); }
-    cfg.installer_url = installer;
-    cfg.channel = cfg.channel.trim().to_string();
-    if cfg.channel.is_empty() || !cfg.channel.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { return Err("通道名只能包含字母、数字、连字符和下划线。".into()); }
     if cfg.stop_timeout_seconds < 2 || cfg.stop_timeout_seconds > 120 { return Err("停止等待时间必须在 2–120 秒之间。".into()); }
     if cfg.launch_args.len() > 32 || cfg.launch_args.iter().any(|a| a.len() > 1000 || a.contains('\0')) { return Err("启动参数数量或长度超出限制。".into()); }
     // Changing storage location is a migration, not a config write. This command only persists non-path settings.
@@ -133,69 +139,6 @@ async fn migrate_storage(app: tauri::AppHandle, state: tauri::State<'_, AppState
     let state = state.inner().clone();
     let progress = task_progress(&app, "migrate_storage");
     run_blocking(move || instance::migrate_storage(&state, new_root, &progress)).await
-}
-
-#[tauri::command]
-async fn get_latest_release(state: tauri::State<'_, AppState>) -> R<ReleaseInfo> {
-    let state = state.inner().clone();
-    run_blocking(move || download::latest_release(&state)).await
-}
-
-#[tauri::command]
-async fn list_github_releases(state: tauri::State<'_, AppState>) -> R<Vec<ReleaseInfo>> {
-    let state = state.inner().clone();
-    run_blocking(move || download::github_releases(&state.config())).await
-}
-
-#[tauri::command]
-async fn pump_download(state: tauri::State<'_, AppState>) -> R<DownloadTask> {
-    let state = state.inner().clone();
-    run_blocking(move || download::pump_download(&state)).await
-}
-
-#[tauri::command]
-async fn prepare_local_source(state: tauri::State<'_, AppState>, path: String) -> R<String> {
-    let state = state.inner().clone();
-    run_blocking(move || {
-        let (exe, _) = download::prepare_local_source(&state, Path::new(&path))?;
-        Ok(util::normalize_path(&exe))
-    }).await
-}
-
-#[tauri::command]
-async fn list_downloaded_versions(state: tauri::State<'_, AppState>) -> R<Vec<ReleaseInfo>> {
-    let state = state.inner().clone();
-    run_blocking(move || download::downloaded_versions(&state)).await
-}
-
-#[tauri::command]
-async fn list_downloads(state: tauri::State<'_, AppState>) -> R<Vec<DownloadTask>> {
-    let state = state.inner().clone();
-    run_blocking(move || Ok(download::list_downloads(&state))).await
-}
-
-#[tauri::command]
-async fn start_latest_download(state: tauri::State<'_, AppState>) -> R<DownloadTask> {
-    let state = state.inner().clone();
-    run_blocking(move || download::start_latest_download(&state)).await
-}
-
-#[tauri::command]
-async fn pause_download(state: tauri::State<'_, AppState>, id: String) -> R<DownloadTask> {
-    let state = state.inner().clone();
-    run_blocking(move || download::pause_download(&state, &id)).await
-}
-
-#[tauri::command]
-async fn resume_download(state: tauri::State<'_, AppState>, id: String) -> R<DownloadTask> {
-    let state = state.inner().clone();
-    run_blocking(move || download::resume_download(&state, &id)).await
-}
-
-#[tauri::command]
-async fn delete_download(state: tauri::State<'_, AppState>, id: String) -> R<()> {
-    let state = state.inner().clone();
-    run_blocking(move || download::delete_download(&state, &id)).await
 }
 
 #[tauri::command]
@@ -289,11 +232,7 @@ fn read_log_tail(path: &Path, max_lines: usize) -> R<String> {
 #[tauri::command]
 fn open_instance_folder(state: tauri::State<'_, AppState>, instance_id: String) -> R<()> {
     let cfg = state.config();
-    let path = if instance_id == "root" { data_root(&cfg) }
-        else if instance_id == "launcher" { config_file().parent().unwrap_or(Path::new(".")).to_path_buf() }
-        else if instance_id == "downloads" { download::downloads_dir(&cfg) }
-        else if let Some(version) = instance_id.strip_prefix("download:") { download::installed_root(&cfg, version).ok_or("版本标识无效。")? }
-        else { PathBuf::from(instance::get_instance(&cfg, &instance_id)?.store_path) };
+    let path = if instance_id == "root" { data_root(&cfg) } else if instance_id == "launcher" { config_file().parent().unwrap_or(Path::new(".")).to_path_buf() } else if instance_id == "downloads" { data_root(&cfg).join("downloads") } else { PathBuf::from(instance::get_instance(&cfg, &instance_id)?.store_path) };
     fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     std::process::Command::new("explorer.exe").arg(&path).spawn().map_err(|e| e.to_string())?;
     Ok(())
@@ -315,7 +254,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            get_dashboard, get_instance, create_instance, update_instance, start_instance, stop_instance, delete_instance, duplicate_instance, pick_folder, pick_file, set_config, migrate_storage, get_latest_release, list_github_releases, list_downloaded_versions, list_downloads, start_latest_download, pump_download, pause_download, resume_download, delete_download, prepare_local_source, create_backup, list_backups, restore_backup, delete_backup, export_backup, import_backup, read_logs, open_instance_folder
+            get_dashboard, get_instance, create_instance, list_official_versions, update_instance, start_instance, stop_instance, delete_instance, duplicate_instance, repair_instance, pick_folder, pick_file, set_config, migrate_storage, create_backup, list_backups, restore_backup, delete_backup, export_backup, import_backup, read_logs, open_instance_folder
         ])
         .run(tauri::generate_context!())
         .expect("启动千面 DSH 失败");

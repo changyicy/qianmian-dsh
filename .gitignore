@@ -2,6 +2,7 @@ node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/
+dist-installer/
 diag-v3/
 .env
 .env.*

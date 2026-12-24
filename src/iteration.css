@@ -80,12 +80,3 @@
 .btn.danger-solid{background:linear-gradient(135deg,#e78276,#d65e55);color:#fff;box-shadow:0 5px 13px #d45f5230;border:1px solid transparent}.btn.danger-solid:hover:not(:disabled){box-shadow:0 7px 16px #d45f5240;background:linear-gradient(135deg,#e1776b,#cc554c)}.btn.danger-solid:disabled{opacity:.58;box-shadow:none}
 .delete-foot-note{font-size:10px;color:#8b9cb0;line-height:1.45;padding-right:8px}
 @media(max-width:800px){.official-main{align-items:flex-start;flex-direction:column}.official-action{width:100%}.official-action .btn{width:100%}.download-flow-head{align-items:flex-start;flex-direction:column}.detail-layout{grid-template-columns:1fr}.detail-root{align-items:flex-start;flex-wrap:wrap}.root-open{width:100%}.delete-foot-note{display:none}.path-open{padding-left:5px}}
-/* 下载管理：GitHub 版本列表 */
-.release-list{padding:4px 14px}
-.release-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px dashed #e8eef6;flex-wrap:wrap}
-.release-row:last-child{border-bottom:0}
-.release-main{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
-.release-main b{font-size:12.5px;color:#2d4b70}
-.release-main small{font-size:10px;color:#8698ae;margin-left:4px}
-.check-line{display:flex!important;align-items:center;gap:7px;cursor:pointer;font-weight:550!important}
-.check-line input{width:auto;margin:0}

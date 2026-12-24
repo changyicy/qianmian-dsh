@@ -43,6 +43,6 @@
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
     "copyright": "Copyright © 2026 changyicy",
     "shortDescription": "千面 DSH 多实例启动器",
-    "longDescription": "统一创建、下载、启动、备份与迁移相互独立的 DSH 实例。"
+    "longDescription": "独立创建、启动、备份和迁移 DeepSeek Harness 实例，创建时按需从官方渠道获取所选 Windows 版本。"
   }
 }
