@@ -13,7 +13,10 @@
 
 ## 获取运行
 
-从 [GitHub Releases](https://github.com/changyicy/qianmian-dsh/releases) 下载 `QianmianDSH_2.0.0_x64_setup.exe`，按向导安装后从开始菜单或桌面启动「千面 DSH」。安装按当前用户进行，默认位置为 `%LOCALAPPDATA%\Programs\QianmianDSH`；卸载不会删除已创建的实例、备份与缓存。
+从 [GitHub Releases](https://github.com/changyicy/qianmian-dsh/releases) 获取任一发行版：
+
+- **安装版**：下载 `QianmianDSH_2.0.0_x64_setup.exe`，按向导安装后从开始菜单或桌面启动「千面 DSH」。安装按当前用户进行，默认位置为 `%LOCALAPPDATA%\Programs\QianmianDSH`；卸载不会删除已创建的实例、备份与缓存。
+- **便携版**：下载 `QianmianDsh_2.0.0_x64_portable.zip`，解压后直接运行其中的 `QianmianDsh.exe`，无需安装。便携版与安装版共用 `%LOCALAPPDATA%\QianmianDsh` 数据目录，按需二选一即可。
 
 需要 Windows 10 / 11 x64 和 Microsoft Edge WebView2 Runtime（Windows 11 通常已自带），无需另装 Node.js。千面不内置 DSH，也不提供账号或模型额度。创建官方版本实例时需要联网；实例创建后保存自己的程序，后续启动不依赖再次下载。
 
@@ -30,11 +33,11 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 makensis src-tauri\installer\qianmian.nsi
 ```
 
-最后一步生成当前用户的 Windows x64 安装程序 `dist-installer\QianmianDSH_2.0.0_x64_setup.exe`，无需管理员权限。仅构建前端可运行 `npm run build`，仅编译 Rust 后端可在 `src-tauri` 中运行 `cargo build --release`。
+最后一步生成当前用户的 Windows x64 安装程序 `dist-installer\QianmianDSH_2.0.0_x64_setup.exe`，无需管理员权限。便携版由 `LICENSE` 与重命名为 `QianmianDsh.exe` 的同一编译主程序打包为 ZIP，并附 `.sha256` 校验文件。仅构建前端可运行 `npm run build`，仅编译 Rust 后端可在 `src-tauri` 中运行 `cargo build --release`。
 
 ## 主要限制
 
-- 仅支持 Windows 10 / 11 x64；当前安装程序尚未进行代码签名，Windows SmartScreen 可能提示未知发布者。
+- 仅支持 Windows 10 / 11 x64；当前发行的安装程序与便携版主程序尚未进行代码签名，Windows SmartScreen 可能提示未知发布者。
 - 官方下载页主要提供最新版；历史版本依赖社区归档索引定位官方 CDN 上的旧文件。若归档失效或旧文件已从 CDN 移除，对应版本可能无法获取；已有实例不受影响。
 - 官网最新版提供 SHA-512，会强制核对；历史归档没有公开的官方校验值，只能核对官方 CDN 地址、文件大小并记录本地 SHA-512 用于一致性核对，不等同于发布者身份验证。
 - 若官方更新源、归档索引、CDN 地址、文件名或安装包结构发生变化，可能需要更新千面才能继续获取。
